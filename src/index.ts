@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import {
+  PicSeeApiError,
   PicSeeClient,
   parsePlanTier,
   type PicSeePlanTier,
@@ -121,26 +122,40 @@ function unauthorizedResponse(
 }
 
 /**
- * For authenticated callers, probe `GET /v2/my/api/status` so we can hide
- * Advanced-only tools from Free / Basic accounts (avoids the model burning
- * tokens on calls that would just return `PUB00201`). Failures fall back to
- * `free` — strictly fewer tools is the safer default than over-exposing.
+ * Probe `GET /v2/my/api/status` so `tools/list` can hide Advanced-only tools
+ * from Free / Basic accounts (avoids the model burning tokens on calls that
+ * would just return `PUB00201`). Failures fall back to `free` — strictly fewer
+ * tools is the safer default than over-exposing.
+ *
+ * The endpoint is rate-limited to 1 request per wall-clock second per account,
+ * so a 429 is retried once after a second rather than silently downgrading an
+ * Advanced account.
  */
-async function detectTier(
-  client: PicSeeClient,
-  resolved: ResolvedToken,
-): Promise<PicSeePlanTier> {
-  if (resolved.anonymous) return "anonymous";
-  try {
-    return parsePlanTier(await client.getApiStatus());
-  } catch {
-    return "free";
+async function detectTier(client: PicSeeClient): Promise<PicSeePlanTier> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return parsePlanTier(await client.getApiStatus());
+    } catch (err) {
+      const rateLimited =
+        err instanceof PicSeeApiError && err.httpStatus === 429;
+      if (!rateLimited || attempt > 0) return "free";
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
   }
 }
 
+/**
+ * The tier only shapes what `tools/list` advertises, so the plan probe runs
+ * only for requests that list tools. Every other authenticated request gets
+ * the full surface (as `/mcp/openai` does) — the API still rejects
+ * Advanced-only calls with `PUB00201`. Probing on every request would spend the
+ * account's `/v2/my/api/status` rate limit: `get_api_status` itself would 429,
+ * and parallel tool calls would drop Advanced tools from the server.
+ */
 async function createServer(
   env: Env,
   resolved: ResolvedToken,
+  listsTools: boolean,
   openai?: OpenAISurfaceOptions,
 ): Promise<McpServer> {
   const server = new McpServer(
@@ -162,11 +177,13 @@ async function createServer(
     accessToken: resolved.token,
   });
   // The OpenAI surface lists the same tools for every plan, so skip the plan probe.
-  const tier: PicSeePlanTier = openai
-    ? resolved.anonymous
-      ? "anonymous"
-      : "free"
-    : await detectTier(client, resolved);
+  const tier: PicSeePlanTier = resolved.anonymous
+    ? "anonymous"
+    : openai
+      ? "free"
+      : listsTools
+        ? await detectTier(client)
+        : "advanced";
   registerTools(server, client, { tier, openai });
   return server;
 }
@@ -250,7 +267,10 @@ async function handleMcpRequest(
     resourcePath === MCP_OPENAI_PATH
       ? { resourceMetadataUrl: resourceMetadataUrl(request, resourcePath) }
       : undefined;
-  const server = await createServer(env, accessToken, openai);
+  const listsTools = messages.some(
+    (msg) => (msg as { method?: string }).method === "tools/list",
+  );
+  const server = await createServer(env, accessToken, listsTools, openai);
   const transport = new FetchTransport();
   await server.connect(transport);
 
