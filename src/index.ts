@@ -5,14 +5,19 @@ import {
   parsePlanTier,
   type PicSeePlanTier,
 } from "./picsee-client.ts";
-import { registerTools } from "./tools.ts";
+import { registerTools, type OpenAISurfaceOptions } from "./tools.ts";
 import { FetchTransport } from "./transport.ts";
 
 const MCP_SERVER_VERSION = "3.1.0";
 const MCP_BASE_PATH = "/mcp";
 const MCP_AUTH_PATH = "/mcp/auth";
+const MCP_OPENAI_PATH = "/mcp/openai";
 const RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource";
-const RESOURCE_METADATA_AUTH_PATH = "/.well-known/oauth-protected-resource/mcp/auth";
+
+type ResourcePath =
+  | typeof MCP_BASE_PATH
+  | typeof MCP_AUTH_PATH
+  | typeof MCP_OPENAI_PATH;
 
 function isMcpPath(pathname: string): boolean {
   return pathname === MCP_BASE_PATH || pathname.startsWith(`${MCP_BASE_PATH}/`);
@@ -21,8 +26,19 @@ function isMcpPath(pathname: string): boolean {
 // `/mcp/auth` is the OAuth-only endpoint: anonymous fallback is never used,
 // so missing-Bearer requests always 401 and clients are forced through the
 // OAuth flow. `/mcp` keeps the anonymous fallback when configured.
-function requiresOAuth(pathname: string): boolean {
-  return pathname === MCP_AUTH_PATH;
+// `/mcp/openai` is the ChatGPT / Codex plugin endpoint ("mixed" auth): it keeps
+// the anonymous fallback but lists every tool and asks for sign-in per tool.
+function resolveResourcePath(pathname: string): ResourcePath {
+  if (pathname === MCP_AUTH_PATH) return MCP_AUTH_PATH;
+  if (pathname === MCP_OPENAI_PATH) return MCP_OPENAI_PATH;
+  return MCP_BASE_PATH;
+}
+
+// RFC 9728: metadata for `/mcp/x` lives at `/.well-known/oauth-protected-resource/mcp/x`.
+function resourceMetadataPath(resourcePath: ResourcePath): string {
+  return resourcePath === MCP_BASE_PATH
+    ? RESOURCE_METADATA_PATH
+    : `${RESOURCE_METADATA_PATH}${resourcePath}`;
 }
 
 interface ResolvedToken {
@@ -57,19 +73,18 @@ function extractAccessToken(
   return null;
 }
 
-function resourceMetadataUrl(request: Request, resourcePath: string): string {
+function resourceMetadataUrl(
+  request: Request,
+  resourcePath: ResourcePath,
+): string {
   const u = new URL(request.url);
-  const metadataPath =
-    resourcePath === MCP_AUTH_PATH
-      ? RESOURCE_METADATA_AUTH_PATH
-      : RESOURCE_METADATA_PATH;
-  return `${u.protocol}//${u.host}${metadataPath}`;
+  return `${u.protocol}//${u.host}${resourceMetadataPath(resourcePath)}`;
 }
 
 function buildResourceMetadata(
   request: Request,
   env: Env,
-  resourcePath: string,
+  resourcePath: ResourcePath,
 ): Record<string, unknown> {
   const u = new URL(request.url);
   // Per RFC 8707, the resource identifier is the canonical URI of the MCP
@@ -87,7 +102,7 @@ function buildResourceMetadata(
 
 function unauthorizedResponse(
   request: Request,
-  resourcePath: string,
+  resourcePath: ResourcePath,
   description: string,
 ): Response {
   // RFC 9728 / MCP spec: surface the resource-metadata URL so the client can
@@ -126,6 +141,7 @@ async function detectTier(
 async function createServer(
   env: Env,
   resolved: ResolvedToken,
+  openai?: OpenAISurfaceOptions,
 ): Promise<McpServer> {
   const server = new McpServer(
     {
@@ -145,9 +161,30 @@ async function createServer(
     baseUrl: env.PICSEE_API_BASE,
     accessToken: resolved.token,
   });
-  const tier = await detectTier(client, resolved);
-  registerTools(server, client, { tier });
+  // The OpenAI surface lists the same tools for every plan, so skip the plan probe.
+  const tier: PicSeePlanTier = openai
+    ? resolved.anonymous
+      ? "anonymous"
+      : "free"
+    : await detectTier(client, resolved);
+  registerTools(server, client, { tier, openai });
   return server;
+}
+
+/**
+ * ChatGPT reads a tool's auth policy from the top-level `securitySchemes`
+ * field, which the MCP SDK drops from tool definitions; `registerTools` puts it
+ * in `_meta.securitySchemes` (the documented back-compat mirror) and we copy it
+ * up here.
+ */
+function mirrorSecuritySchemes(reply: JSONRPCMessage): void {
+  const tools = (reply as { result?: { tools?: unknown } }).result?.tools;
+  if (!Array.isArray(tools)) return;
+  for (const tool of tools as Array<Record<string, unknown>>) {
+    const schemes = (tool._meta as { securitySchemes?: unknown } | undefined)
+      ?.securitySchemes;
+    if (schemes) tool.securitySchemes = schemes;
+  }
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -184,10 +221,8 @@ async function handleMcpRequest(
   }
 
   const url = new URL(request.url);
-  const resourcePath = requiresOAuth(url.pathname)
-    ? MCP_AUTH_PATH
-    : MCP_BASE_PATH;
-  const allowFallback = !requiresOAuth(url.pathname);
+  const resourcePath = resolveResourcePath(url.pathname);
+  const allowFallback = resourcePath !== MCP_AUTH_PATH;
   const accessToken = extractAccessToken(request, env, allowFallback);
   if (accessToken === null) {
     return unauthorizedResponse(
@@ -211,7 +246,11 @@ async function handleMcpRequest(
     return jsonResponse(rpcError(null, -32600, "Invalid Request"), 400);
   }
 
-  const server = await createServer(env, accessToken);
+  const openai =
+    resourcePath === MCP_OPENAI_PATH
+      ? { resourceMetadataUrl: resourceMetadataUrl(request, resourcePath) }
+      : undefined;
+  const server = await createServer(env, accessToken, openai);
   const transport = new FetchTransport();
   await server.connect(transport);
 
@@ -219,7 +258,11 @@ async function handleMcpRequest(
   try {
     for (const msg of messages) {
       const reply = await transport.dispatch(msg);
-      if (reply) responses.push(reply);
+      if (!reply) continue;
+      if (openai && (msg as { method?: string }).method === "tools/list") {
+        mirrorSecuritySchemes(reply);
+      }
+      responses.push(reply);
     }
   } finally {
     await server.close();
@@ -249,11 +292,10 @@ export async function handleRequest(
   // RFC 9728 OAuth 2.0 Protected Resource Metadata. MCP clients fetch this
   // (URL discovered via the WWW-Authenticate header on a 401) to learn
   // which Authorization Server they should redirect the user to.
-  if (url.pathname === RESOURCE_METADATA_PATH) {
-    return jsonResponse(buildResourceMetadata(request, env, MCP_BASE_PATH));
-  }
-  if (url.pathname === RESOURCE_METADATA_AUTH_PATH) {
-    return jsonResponse(buildResourceMetadata(request, env, MCP_AUTH_PATH));
+  for (const resourcePath of [MCP_BASE_PATH, MCP_AUTH_PATH, MCP_OPENAI_PATH] as const) {
+    if (url.pathname === resourceMetadataPath(resourcePath)) {
+      return jsonResponse(buildResourceMetadata(request, env, resourcePath));
+    }
   }
 
   if (isMcpPath(url.pathname)) {

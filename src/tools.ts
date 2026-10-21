@@ -86,10 +86,46 @@ function errorResult(message: string, details?: unknown): CallToolResult {
   };
 }
 
-async function invoke<T>(fn: () => Promise<T>): Promise<CallToolResult> {
+/**
+ * Tool-level OAuth challenge for the OpenAI surface. ChatGPT shows its PicSee
+ * sign-in UI only when an error result carries `_meta["mcp/www_authenticate"]`
+ * with both `error` and `error_description`.
+ * https://developers.openai.com/plugins/build/auth#triggering-authentication-ui
+ */
+function authRequiredResult(
+  resourceMetadataUrl: string,
+  error: "insufficient_scope" | "invalid_token",
+  description: string,
+): CallToolResult {
+  return {
+    content: [{ type: "text", text: description }],
+    _meta: {
+      "mcp/www_authenticate": [
+        `Bearer resource_metadata="${resourceMetadataUrl}", error="${error}", error_description="${description}"`,
+      ],
+    },
+    isError: true,
+  };
+}
+
+async function invoke<T>(
+  fn: () => Promise<T>,
+  resourceMetadataUrl?: string,
+): Promise<CallToolResult> {
   try {
     return textResult(await fn());
   } catch (e) {
+    if (
+      resourceMetadataUrl &&
+      e instanceof PicSeeApiError &&
+      e.httpStatus === 401
+    ) {
+      return authRequiredResult(
+        resourceMetadataUrl,
+        "invalid_token",
+        "Your PicSee sign-in has expired. Sign in to PicSee again to continue.",
+      );
+    }
     if (e instanceof PicSeeApiError) {
       return errorResult(e.upstreamMessage ?? e.message, {
         code: e.code,
@@ -104,6 +140,25 @@ async function invoke<T>(fn: () => Promise<T>): Promise<CallToolResult> {
 
 const ANONYMOUS_DOMAIN = "pse.is";
 
+// Explicit tool annotations, required for OpenAI plugin review:
+// https://developers.openai.com/plugins/plugin-guidelines#correct-annotation
+// Account / analytics lookups only touch the caller's own PicSee account.
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  openWorldHint: false,
+} as const;
+
+const OAUTH_SCOPES = ["user:read", "user:write"];
+
+// Tools that also work without PicSee sign-in (on the fallback token).
+const ANONYMOUS_TOOLS = new Set(["create_short_link"]);
+
+export interface OpenAISurfaceOptions {
+  /** Protected resource metadata URL advertised in tool-level OAuth challenges. */
+  resourceMetadataUrl: string;
+}
+
 export interface RegisterToolsOptions {
   /**
    * Caller's surface tier:
@@ -115,6 +170,15 @@ export interface RegisterToolsOptions {
    * - `advanced` — full tool surface.
    */
   tier?: PicSeePlanTier;
+  /**
+   * OpenAI plugin surface (`/mcp/openai`, "mixed" auth in ChatGPT / Codex).
+   * Every tool is listed with its full schema whatever the caller's plan or
+   * sign-in state, so the tool set approved in plugin review is the same for
+   * every user. Each tool declares `securitySchemes`, and anonymous calls to
+   * sign-in-only tools (or calls whose token PicSee rejects) return an OAuth
+   * challenge so ChatGPT can show its sign-in UI.
+   */
+  openai?: OpenAISurfaceOptions;
 }
 
 export function registerTools(
@@ -122,9 +186,45 @@ export function registerTools(
   client: PicSeeClient,
   options: RegisterToolsOptions = {},
 ): void {
-  const { tier = "free" } = options;
+  const { tier = "free", openai } = options;
   const anonymous = tier === "anonymous";
   const advanced = tier === "advanced";
+  const showAdvanced = advanced || openai !== undefined;
+  const advancedNote = openai ? " Requires a PicSee Advanced plan." : "";
+
+  // On the OpenAI surface, attach each tool's `securitySchemes` (ChatGPT reads
+  // `_meta.securitySchemes`; `index.ts` mirrors it to the top-level field).
+  const register = ((name: string, config: Record<string, unknown>, cb: unknown) =>
+    server.registerTool(
+      name,
+      openai
+        ? {
+            ...config,
+            _meta: {
+              securitySchemes: ANONYMOUS_TOOLS.has(name)
+                ? [{ type: "noauth" }, { type: "oauth2", scopes: OAUTH_SCOPES }]
+                : [{ type: "oauth2", scopes: OAUTH_SCOPES }],
+            },
+          }
+        : config,
+      cb as never,
+    )) as typeof server.registerTool;
+
+  const call = <T>(fn: () => Promise<T>) =>
+    invoke(fn, openai?.resourceMetadataUrl);
+
+  // Handler wrapper for tools that need a PicSee account. Anonymous callers only
+  // reach these on the OpenAI surface, where they get the sign-in challenge.
+  const signedIn = <T>(fn: () => Promise<T>): Promise<CallToolResult> =>
+    openai && anonymous
+      ? Promise.resolve(
+          authRequiredResult(
+            openai.resourceMetadataUrl,
+            "insufficient_scope",
+            "Sign in to PicSee to use this tool.",
+          ),
+        )
+      : call(fn);
 
   // ────────────────────────────────────────────
   // Short Link creation — available to every tier
@@ -207,45 +307,70 @@ export function registerTools(
       .describe("Path Parameterization config (paid Advanced add-on)."),
   };
 
-  const createLinkDescription = anonymous
+  const createLinkDescription = openai
+    ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. The response contains \`picseeUrl\`, the shortened link ready to share. Without PicSee sign-in, links are always created on \`${ANONYMOUS_DOMAIN}\` and \`domain\` is ignored. The \`title\`, \`description\`, \`imageUrl\`, \`tags\`, \`targets\`, \`fbPixel\`, \`gTag\`, and \`pathFormat\` fields require PicSee sign-in and an Advanced plan.`
+    : anonymous
     ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. Anonymous callers are pinned to the \`${ANONYMOUS_DOMAIN}\` domain — any \`domain\` value supplied is ignored. The response contains \`picseeUrl\`, the shortened link ready to share.`
     : advanced
     ? "Create a new PicSee short link from a destination URL. `url` is required; every other field is optional. The response contains `picseeUrl`, the shortened link ready to share."
     : "Create a new PicSee short link from a destination URL. `url` is required; every other field is optional. The response contains `picseeUrl`, the shortened link ready to share. (Advanced-plan fields like custom OG metadata, tags, targets, and tracking pixels are hidden because this account isn't on the Advanced plan.)";
 
-  server.registerTool(
+  register(
     "create_short_link",
     {
       description: createLinkDescription,
       inputSchema: {
         ...createLinkBaseSchema,
-        ...(advanced ? createLinkAdvancedSchema : {}),
+        ...(showAdvanced ? createLinkAdvancedSchema : {}),
+      },
+      // Additive write that publishes a link to an arbitrary destination URL.
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: true,
       },
     },
-    async (args) =>
-      invoke(() =>
+    async (args) => {
+      // The OpenAI surface lists the Advanced fields to everyone; never apply
+      // them on the shared fallback account.
+      if (
+        openai &&
+        anonymous &&
+        Object.keys(createLinkAdvancedSchema).some(
+          (k) => (args as Record<string, unknown>)[k] !== undefined,
+        )
+      ) {
+        return authRequiredResult(
+          openai.resourceMetadataUrl,
+          "insufficient_scope",
+          "Sign in to PicSee to set link previews, tags, device targets, or tracking pixels.",
+        );
+      }
+      return call(() =>
         client.createLink(
           anonymous ? { ...args, domain: ANONYMOUS_DOMAIN } : args,
         ),
-      ),
+      );
+    },
   );
 
-  if (anonymous) return;
+  if (anonymous && !openai) return;
 
   // ────────────────────────────────────────────
   // Account
   // ────────────────────────────────────────────
 
-  server.registerTool(
+  register(
     "get_api_status",
     {
       description:
         "Return the calling account's API plan, lifetime quota, current period usage, and the plan expiration date. Use this before bulk operations to confirm there is remaining quota, or when the user asks about their PicSee plan.",
+      annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () => invoke(() => client.getApiStatus()),
+    async () => signedIn(() => client.getApiStatus()),
   );
 
-  server.registerTool(
+  register(
     "get_api_usage_by_external_id",
     {
       description:
@@ -262,35 +387,39 @@ export function registerTools(
           .optional()
           .describe(`Range end. ${TIME_FORMAT_HINT} Defaults to the current hour.`),
       },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
-    async (args) => invoke(() => client.getApiUsageByExternalId(args)),
+    async (args) => signedIn(() => client.getApiUsageByExternalId(args)),
   );
 
-  server.registerTool(
+  register(
     "get_my_domains",
     {
       description:
         "List every short-link domain available to the account: brand short domains (BSDs) owned by the account, PicSee subdomains, and the shared root domain. Each entry flags HTTPS support and whether it is the account default. Call this before `create_short_link` if the user wants to pick a non-default domain.",
+      annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () => invoke(() => client.getDomains()),
+    async () => signedIn(() => client.getDomains()),
   );
 
-  server.registerTool(
+  register(
     "get_my_tags",
     {
       description:
         "List the account's previously-created tags as `{ id, value }` pairs. The `value` strings are exactly what the `tags` array on `create_short_link` / `edit_short_link` accepts. Call this to offer the user a tag picker instead of asking them to retype tag names.",
+      annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () => invoke(() => client.getTags()),
+    async () => signedIn(() => client.getTags()),
   );
 
-  server.registerTool(
+  register(
     "get_my_tracking_tools",
     {
       description:
         "List previously-used UTM sources / mediums and saved Meta Pixels + Google Tag Manager containers on the account. Use this to populate dropdowns when assembling tracking parameters for a new short link, rather than having the user retype IDs.",
+      annotations: READ_ONLY_ANNOTATIONS,
     },
-    async () => invoke(() => client.getTrackingTools()),
+    async () => signedIn(() => client.getTrackingTools()),
   );
 
   // ────────────────────────────────────────────
@@ -363,26 +492,30 @@ export function registerTools(
       .describe("Search filters; passed in the request body. Priority order encodeId > authorId > tag > keyword."),
   };
 
-  server.registerTool(
+  register(
     "list_short_links",
     {
-      description: advanced
+      description: openai
+        ? "List short links on the account, newest first, with cursor-style pagination via `prevMapId`. By default returns only API-created links — set `isAPI: false` to fetch links created on the website instead. The `search` filters require a PicSee Advanced plan."
+        : advanced
         ? "List short links on the account, newest first, with cursor-style pagination via `prevMapId`. By default returns only API-created links — set `isAPI: false` to fetch links created on the website instead."
         : "List short links on the account, newest first, with cursor-style pagination via `prevMapId`. By default returns only API-created links — set `isAPI: false` to fetch links created on the website instead. (Advanced-plan search filters are hidden because this account isn't on the Advanced plan.)",
       inputSchema: {
         ...listLinksBaseSchema,
-        ...(advanced ? listLinksAdvancedSchema : {}),
+        ...(showAdvanced ? listLinksAdvancedSchema : {}),
       },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
-    async (args) => invoke(() => client.listLinks(args)),
+    async (args) => signedIn(() => client.listLinks(args)),
   );
 
-  if (advanced) {
-    server.registerTool(
+  if (showAdvanced) {
+    register(
       "edit_short_link",
       {
         description:
-          "Update properties on an existing short link. Every field is optional — only provided fields are modified. Pass `null` for `fbPixel`, `gTag`, `utm`, or `expireTime` to clear them.",
+          "Update properties on an existing short link. Every field is optional — only provided fields are modified. Pass `null` for `fbPixel`, `gTag`, `utm`, or `expireTime` to clear them." +
+          advancedNote,
         inputSchema: {
           encodeId: z
             .string()
@@ -420,12 +553,18 @@ export function registerTools(
               `Future expiration in ${TIME_FORMAT_HINT}; pass \`null\` to remove an existing expiration. Setting expirations requires the appropriate add-on.`,
             ),
         },
+        // Overwrites a live link, and the new destination can be any URL.
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          openWorldHint: true,
+        },
       },
-      async ({ encodeId, ...body }) => invoke(() => client.editLink(encodeId, body)),
+      async ({ encodeId, ...body }) => signedIn(() => client.editLink(encodeId, body)),
     );
   }
 
-  server.registerTool(
+  register(
     "delete_short_link",
     {
       description:
@@ -437,16 +576,22 @@ export function registerTools(
           .default("delete")
           .describe("`delete` = move to trash, `recover` = restore from trash."),
       },
+      // Trashed links stop redirecting and are lost for good after 30 days.
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ encodeId, value }) =>
-      invoke(() => client.deleteOrRecoverLink(encodeId, value)),
+      signedIn(() => client.deleteOrRecoverLink(encodeId, value)),
   );
 
   // ────────────────────────────────────────────
   // Analytics
   // ────────────────────────────────────────────
 
-  server.registerTool(
+  register(
     "get_link_overview",
     {
       description:
@@ -454,11 +599,12 @@ export function registerTools(
       inputSchema: {
         encodeId: z.string().describe("Slug of the short link."),
       },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ encodeId }) => invoke(() => client.getLinkOverview(encodeId)),
+    async ({ encodeId }) => signedIn(() => client.getLinkOverview(encodeId)),
   );
 
-  server.registerTool(
+  register(
     "get_link_daily_clicks",
     {
       description:
@@ -471,12 +617,13 @@ export function registerTools(
           .describe(`Range start. ${TIME_FORMAT_HINT}`),
         endTime: z.string().optional().describe(`Range end. ${TIME_FORMAT_HINT}`),
       },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
     async ({ encodeId, ...q }) =>
-      invoke(() => client.getLinkDailyClicks(encodeId, q)),
+      signedIn(() => client.getLinkDailyClicks(encodeId, q)),
   );
 
-  server.registerTool(
+  register(
     "get_link_platforms",
     {
       description:
@@ -486,12 +633,13 @@ export function registerTools(
         startTime: z.string().optional(),
         endTime: z.string().optional(),
       },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
     async ({ encodeId, ...q }) =>
-      invoke(() => client.getLinkPlatforms(encodeId, q)),
+      signedIn(() => client.getLinkPlatforms(encodeId, q)),
   );
 
-  server.registerTool(
+  register(
     "get_link_referrers",
     {
       description:
@@ -501,12 +649,13 @@ export function registerTools(
         startTime: z.string().optional(),
         endTime: z.string().optional(),
       },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
     async ({ encodeId, ...q }) =>
-      invoke(() => client.getLinkReferrers(encodeId, q)),
+      signedIn(() => client.getLinkReferrers(encodeId, q)),
   );
 
-  server.registerTool(
+  register(
     "get_link_regions",
     {
       description:
@@ -516,23 +665,26 @@ export function registerTools(
         startTime: z.string().optional(),
         endTime: z.string().optional(),
       },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
     async ({ encodeId, ...q }) =>
-      invoke(() => client.getLinkRegions(encodeId, q)),
+      signedIn(() => client.getLinkRegions(encodeId, q)),
   );
 
-  if (advanced) {
-    server.registerTool(
+  if (showAdvanced) {
+    register(
       "get_link_audience_labels",
       {
         description:
-          "Interest + brand audience labels for one short link. Privacy guard: only returns data when the link's lifetime unique-click count is >100; otherwise both arrays come back empty.",
+          "Interest + brand audience labels for one short link. Privacy guard: only returns data when the link's lifetime unique-click count is >100; otherwise both arrays come back empty." +
+          advancedNote,
         inputSchema: {
           encodeId: z.string().describe("Slug of the short link."),
         },
+        annotations: READ_ONLY_ANNOTATIONS,
       },
       async ({ encodeId }) =>
-        invoke(() => client.getLinkAudienceLabels(encodeId)),
+        signedIn(() => client.getLinkAudienceLabels(encodeId)),
     );
   }
 }
