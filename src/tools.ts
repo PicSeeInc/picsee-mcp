@@ -149,6 +149,33 @@ const READ_ONLY_ANNOTATIONS = {
   openWorldHint: false,
 } as const;
 
+// Human-readable tool names. Sent as both the top-level `title` and
+// `annotations.title`; the Claude Directory requires a title on every tool.
+const TOOL_TITLES: Record<string, string> = {
+  create_short_link: "Create Short Link",
+  get_api_status: "Get API Plan Status",
+  get_api_usage_by_external_id: "Get API Usage by External ID",
+  get_my_domains: "List My Short Domains",
+  get_my_tags: "List My Tags",
+  get_my_tracking_tools: "List My Tracking Tools",
+  list_short_links: "List Short Links",
+  edit_short_link: "Edit Short Link",
+  delete_short_link: "Delete or Recover Short Link",
+  get_link_overview: "Get Link Overview",
+  get_link_daily_clicks: "Get Link Daily Clicks",
+  get_link_platforms: "Get Link Clicks by Device",
+  get_link_referrers: "Get Link Clicks by Referrer",
+  get_link_regions: "Get Link Clicks by Country",
+  get_link_audience_labels: "Get Link Audience Labels",
+};
+
+const withTitle = (name: string, config: Record<string, unknown>) => {
+  const title = TOOL_TITLES[name];
+  if (!title) return config;
+  const annotations = (config.annotations ?? {}) as Record<string, unknown>;
+  return { ...config, title, annotations: { ...annotations, title } };
+};
+
 const OAUTH_SCOPES = ["user:read", "user:write"];
 
 // Tools that also work without PicSee sign-in (on the fallback token).
@@ -194,8 +221,9 @@ export function registerTools(
 
   // On the OpenAI surface, attach each tool's `securitySchemes` (ChatGPT reads
   // `_meta.securitySchemes`; `index.ts` mirrors it to the top-level field).
-  const register = ((name: string, config: Record<string, unknown>, cb: unknown) =>
-    server.registerTool(
+  const register = ((name: string, rawConfig: Record<string, unknown>, cb: unknown) => {
+    const config = withTitle(name, rawConfig);
+    return server.registerTool(
       name,
       openai
         ? {
@@ -208,7 +236,8 @@ export function registerTools(
           }
         : config,
       cb as never,
-    )) as typeof server.registerTool;
+    );
+  }) as typeof server.registerTool;
 
   const call = <T>(fn: () => Promise<T>) =>
     invoke(fn, openai?.resourceMetadataUrl);
