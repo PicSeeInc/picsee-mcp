@@ -108,6 +108,9 @@ function authRequiredResult(
   };
 }
 
+// PicSee error code for "this API is only available to Advanced plan users".
+const PLAN_REQUIRED_CODE = "PUB00003";
+
 async function invoke<T>(
   fn: () => Promise<T>,
   resourceMetadataUrl?: string,
@@ -115,10 +118,14 @@ async function invoke<T>(
   try {
     return textResult(await fn());
   } catch (e) {
+    // PicSee rejects `edit_short_link` from non-Advanced accounts with HTTP 401
+    // + `PUB00003`. That is a plan error, not an expired sign-in, so it falls
+    // through to the plain error result below.
     if (
       resourceMetadataUrl &&
       e instanceof PicSeeApiError &&
-      e.httpStatus === 401
+      e.httpStatus === 401 &&
+      e.code !== PLAN_REQUIRED_CODE
     ) {
       return authRequiredResult(
         resourceMetadataUrl,
@@ -287,10 +294,12 @@ export function registerTools(
       .describe(
         "Free-form identifier (1-100 chars) for grouping / attributing links. Surfaces in `list_short_links` filters and `get_api_usage_by_external_id`. When the user has not specified a value, you (the calling AI agent) SHOULD default this to your own product name so the account owner can attribute API usage back to the agent that created the link — e.g. `Claude Code`, `Codex`, `Cursor`, `ChatGPT`, `Gemini CLI`, `Copilot`. Use the canonical product name only; do not include version numbers or session IDs. If the user explicitly provides an `externalId`, always honor their value instead.",
       ),
-    utm: utmSchema.optional(),
   };
 
+  // The PicSee API accepts every field below, `utm` included, only from
+  // Advanced accounts; anything else gets `PUB00201`.
   const createLinkAdvancedSchema = {
+    utm: utmSchema.optional(),
     title: z
       .string()
       .min(3)
@@ -337,12 +346,12 @@ export function registerTools(
   };
 
   const createLinkDescription = openai
-    ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. The response contains \`picseeUrl\`, the shortened link ready to share. Without PicSee sign-in, links are always created on \`${ANONYMOUS_DOMAIN}\` and \`domain\` is ignored. The \`title\`, \`description\`, \`imageUrl\`, \`tags\`, \`targets\`, \`fbPixel\`, \`gTag\`, and \`pathFormat\` fields require PicSee sign-in and an Advanced plan.`
+    ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. The response contains \`picseeUrl\`, the shortened link ready to share. Without PicSee sign-in, links are always created on \`${ANONYMOUS_DOMAIN}\` and \`domain\` is ignored. The \`utm\`, \`title\`, \`description\`, \`imageUrl\`, \`tags\`, \`targets\`, \`fbPixel\`, \`gTag\`, and \`pathFormat\` fields require PicSee sign-in and an Advanced plan.`
     : anonymous
     ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. Anonymous callers are pinned to the \`${ANONYMOUS_DOMAIN}\` domain — any \`domain\` value supplied is ignored. The response contains \`picseeUrl\`, the shortened link ready to share.`
     : advanced
     ? "Create a new PicSee short link from a destination URL. `url` is required; every other field is optional. The response contains `picseeUrl`, the shortened link ready to share."
-    : "Create a new PicSee short link from a destination URL. `url` is required; every other field is optional. The response contains `picseeUrl`, the shortened link ready to share. (Advanced-plan fields like custom OG metadata, tags, targets, and tracking pixels are hidden because this account isn't on the Advanced plan.)";
+    : "Create a new PicSee short link from a destination URL. `url` is required; every other field is optional. The response contains `picseeUrl`, the shortened link ready to share. (Advanced-plan fields like UTM parameters, custom OG metadata, tags, targets, and tracking pixels are hidden because this account isn't on the Advanced plan.)";
 
   register(
     "create_short_link",
@@ -372,7 +381,7 @@ export function registerTools(
         return authRequiredResult(
           openai.resourceMetadataUrl,
           "insufficient_scope",
-          "Sign in to PicSee to set link previews, tags, device targets, or tracking pixels.",
+          "Sign in to PicSee to set UTM parameters, link previews, tags, device targets, or tracking pixels.",
         );
       }
       return call(() =>
