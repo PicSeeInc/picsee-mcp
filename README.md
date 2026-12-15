@@ -118,7 +118,9 @@ The client follows `resource_metadata` to find the authorization server, runs th
 
 ### `/mcp/openai`: fixed tool list for plugin review
 
-Every tool is listed with its full input schema whether or not the user is signed in and whatever their plan, so the tool set approved in plugin review is the same for all users. Each tool declares `securitySchemes` (`noauth` + `oauth2` for `create_short_link`, `oauth2` for the rest). Calling a sign-in-only tool anonymously, setting Advanced fields on `create_short_link` anonymously, or using an expired token returns an error result whose `_meta["mcp/www_authenticate"]` asks ChatGPT to show its PicSee sign-in. Advanced-only tools are listed for every plan; on a Free or Basic account the PicSee API rejects them with `PUB00003` or `PUB00201`.
+Every tool is listed with its full input schema whether or not the user is signed in and whatever their plan, so the tool set approved in plugin review is the same for all users. Each tool declares `securitySchemes` (`noauth` + `oauth2` for `create_short_link`, `oauth2` for the rest). Calling a sign-in-only tool anonymously, setting Advanced fields on `create_short_link` anonymously, or using an expired token returns an error result whose `_meta["mcp/www_authenticate"]` asks ChatGPT to show its PicSee sign-in. Advanced-only tools and fields are listed for every plan; on a Free or Basic account the PicSee API rejects them: `edit_short_link`, `get_link_audience_labels`, and the `search` filter of `list_short_links` with `PUB00003`, and Advanced fields on `create_short_link` with `PUB00201`.
+
+Known issue: the PicSee API rejects `edit_short_link` from a non-Advanced account with HTTP `401` (not `403`), so on `/mcp/openai` that call currently shows a "sign-in has expired" prompt instead of a plan error.
 
 ## Authentication
 
@@ -231,7 +233,7 @@ Creates a short link. Create one only after the user has provided or confirmed t
 | `encodeId` | string | No | Custom slug, 3–90 characters (letters, digits, `_`, `-`, or Chinese). Must be unique across PicSee (`PUB00503` if taken). Omit to auto-generate. |
 | `domain` | string | No | A domain from `get_my_domains`. Defaults to the account default. Ignored for anonymous callers, who always get `pse.is`. |
 | `externalId` | string | No | 1–100 characters, used to group and attribute links. When the user gives none, agents should send their own product name, such as `Claude Code` or `Codex`. |
-| `utm` | object | No | `{ source, medium, campaign, term, content }`, appended to the destination URL. |
+| `utm` | object | No | `{ source, medium, campaign, term, content }`, appended to the destination URL. Although listed for every plan, the PicSee API accepts it only from Advanced accounts (`PUB00201` otherwise). |
 | `title` | string | No | Advanced. Preview title, 3–300 characters. |
 | `description` | string | No | Advanced. Preview description, 3–300 characters. |
 | `imageUrl` | string (URL) | No | Advanced. Preview image. |
@@ -293,12 +295,18 @@ Output `data`: `{ result: "success" }`. Starred links cannot be deleted (`PUB007
 
 ### Analytics
 
-All analytics tools take the slug as `encodeId` (required). The click-breakdown tools also take an optional `startTime` and `endTime`; the window defaults to the 30 days before `endTime`.
+All analytics tools take the slug as `encodeId` (required). The four click-breakdown tools (`get_link_daily_clicks`, `get_link_platforms`, `get_link_referrers`, `get_link_regions`) also take an optional `startTime` and `endTime`:
+
+- Without `startTime`, the window starts at midnight (Taipei time) 30 days ago, on every plan.
+- Without `endTime`, the window ends now, rounded down to the current 10 minutes on Advanced or the current hour on other plans.
+- `startTime` can go back at most 365 days on Advanced and 30 days on other plans; earlier values are rejected with `PUB00002`.
+- Results are cached for 10 minutes on Advanced and 1 hour on other plans.
+- On the Free plan, analytics stop returning results (`PUB00302`) once the account reaches 10,000 clicks or 60 static links.
 
 | Tool | Extra input | Output `data` |
 | --- | --- | --- |
 | `get_link_overview` | None | `id`, `encodeId`, `url`, `ssl`, `domain`, `totalClicks`, `uniqueClicks`, `created`, `groupId`, `isStar`, `isAPI` |
-| `get_link_daily_clicks` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `dailyClicks[]` of `{ date, totalClicks, uniqueClicks }`. Advanced plans can look back 365 days; other plans 30. |
+| `get_link_daily_clicks` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `dailyClicks[]` of `{ date, totalClicks, uniqueClicks }` |
 | `get_link_platforms` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `platforms[]` of `{ platform, count }` (unique clicks per device, such as `iphone` or `windows`) |
 | `get_link_referrers` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `referrers[]` of `{ referer, count }`; clicks with no referrer are under `direct` |
 | `get_link_regions` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `regions[]` of `{ name, code, count }`; unknown countries are `Others` / `others` |
@@ -333,6 +341,7 @@ Common codes:
 | `PUB00201` | An Advanced-only field was sent | Drop the field or upgrade the plan. |
 | `PUB00202` | Destination URL is invalid or unsafe | Use a different URL. |
 | `PUB00301`, `PUB00501`, `PUB00701` | Short link not found | Check `encodeId`. |
+| `PUB00302` | Free plan analytics limit reached | Upgrade the plan to see analytics again. |
 | `PUB00303`, `PUB00504` | Short link is deleted | Restore it with `delete_short_link` (`value: "recover"`) first. |
 | `PUB00304`, `PUB00511`, `PUB00705` | Link belongs to another account | Use a link owned by the signed-in account. |
 | `PUB00503` | Custom slug already taken | Choose another `encodeId`. |
@@ -346,7 +355,7 @@ Common codes:
 
 The full list is in the [PicSee API documentation](https://picsee.io/developers/docs/public-api.html).
 
-An expired or revoked token surfaces as an error with `httpStatus: 401`; the client should refresh the token or sign in again. On `/mcp/openai` the server turns this into a sign-in challenge.
+An expired or revoked token surfaces as an error with `httpStatus: 401`; the client should refresh the token or sign in again. On `/mcp/openai` the server turns this into a sign-in challenge. `edit_short_link` on a non-Advanced account also returns `httpStatus: 401`, with code `PUB00003`; check the code before asking the user to sign in again.
 
 ### HTTP errors
 
