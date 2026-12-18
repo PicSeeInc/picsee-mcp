@@ -27,12 +27,13 @@ Anonymous clients can create a PicSee short link using the shared `pse.is` domai
 
 After signing in with PicSee OAuth, available tools depend on the account's API plan:
 
-- Create short links using available PicSee or branded domains.
+- Create short links using available PicSee or branded domains, with a private note and tags.
+- Edit the note and tags of existing short links.
 - Check API plan status and usage.
 - List available domains, tags, and tracking tools.
-- List, delete, or recover short links.
+- List, delete, or recover short links, and list the links on your Featured Pages.
 - View overview, daily clicks, device, referrer, and country analytics.
-- Use Advanced-plan editing, search, metadata, tracking, and audience-label features when available.
+- Use Advanced-plan editing, search, metadata, tracking, expiration, Featured Page, hourly-click, and audience-label features when available.
 
 The server dynamically exposes only the tools supported by the signed-in account.
 
@@ -86,7 +87,11 @@ Show daily clicks and referrer sources for short link abc123 over the last 30 da
 Change the destination of abc123 to https://example.com/new-page.
 ```
 
-Editing requires an eligible PicSee API plan.
+```text
+Add the note "Spring campaign" and the tag "edm" to abc123.
+```
+
+Every signed-in plan can edit a link's note and tags. Changing the destination and other link settings requires the Advanced API plan.
 
 ## Endpoints: `/mcp`, `/mcp/auth`, and `/mcp/openai`
 
@@ -103,7 +108,7 @@ All three endpoints run the same server and the same tools. They differ only in 
 
 ### `/mcp`: anonymous first, sign-in optional
 
-A request with no `Authorization` header is still served, using a shared PicSee account. Only `create_short_link` is available, and links are always created on `pse.is`. Because anonymous requests succeed, the server never sends a `401`, so a client that waits for a `401` before starting OAuth will stay anonymous. Clients that let you sign in explicitly (such as `codex mcp login`) get the full, plan-filtered tool list after signing in.
+A request with no `Authorization` header is still served, using a shared PicSee account. Only `create_short_link` is available, with only its `url`, `encodeId`, `domain`, and `externalId` inputs (notes, tags, and other settings need sign-in), and links are always created on `pse.is`. Because anonymous requests succeed, the server never sends a `401`, so a client that waits for a `401` before starting OAuth will stay anonymous. Clients that let you sign in explicitly (such as `codex mcp login`) get the full, plan-filtered tool list after signing in.
 
 ### `/mcp/auth`: sign-in required
 
@@ -118,9 +123,9 @@ The client follows `resource_metadata` to find the authorization server, runs th
 
 ### `/mcp/openai`: fixed tool list for plugin review
 
-Every tool is listed with its full input schema whether or not the user is signed in and whatever their plan, so the tool set approved in plugin review is the same for all users. Each tool declares `securitySchemes` (`noauth` + `oauth2` for `create_short_link`, `oauth2` for the rest). Calling a sign-in-only tool anonymously, setting Advanced fields on `create_short_link` anonymously, or using an expired token returns an error result whose `_meta["mcp/www_authenticate"]` asks ChatGPT to show its PicSee sign-in. Advanced-only tools and fields are listed for every plan; on a Free or Basic account the PicSee API rejects them: `edit_short_link`, `get_link_audience_labels`, and the `search` filter of `list_short_links` with `PUB00003`, and Advanced fields on `create_short_link` with `PUB00201`.
+Every tool is listed with its full input schema whether or not the user is signed in and whatever their plan, so the tool set approved in plugin review is the same for all users. Each tool declares `securitySchemes` (`noauth` + `oauth2` for `create_short_link`, `oauth2` for the rest). Calling a sign-in-only tool anonymously, setting any field other than `url`, `encodeId`, `domain`, and `externalId` on `create_short_link` anonymously (for example `note`, `tags`, `expireTime`, or `featured`), or using an expired token returns an error result whose `_meta["mcp/www_authenticate"]` asks ChatGPT to show its PicSee sign-in; no link is created. Advanced-only tools and fields are listed for every plan, and their descriptions say they need the Advanced plan; on a Free or Basic account the PicSee API rejects them: `get_link_hourly_clicks`, `get_link_audience_labels`, and the `search` filter of `list_short_links` with `PUB00003`, and Advanced fields on `create_short_link` and `edit_short_link` with `PUB00201`.
 
-The PicSee API rejects `edit_short_link` from a non-Advanced account with HTTP `401` and `PUB00003`. The server treats that as a plan error and returns it as a plain error result, without a sign-in challenge.
+Plan errors are returned as plain error results, without a sign-in challenge. Older PicSee API versions answered any `edit_short_link` call from a non-Advanced account with HTTP `401` and `PUB00003`; the server treats that as a plan error too.
 
 ## Authentication
 
@@ -142,8 +147,8 @@ The MCP client stores the access and refresh tokens. This repository does not as
 | Access level | Available tools |
 | --- | --- |
 | Anonymous | `create_short_link` |
-| Signed in | `create_short_link`, `get_api_status`, `get_api_usage_by_external_id`, `get_my_domains`, `get_my_tags`, `get_my_tracking_tools`, `list_short_links`, `delete_short_link`, `get_link_overview`, `get_link_daily_clicks`, `get_link_platforms`, `get_link_referrers`, `get_link_regions` |
-| Advanced plan | Signed-in tools plus `edit_short_link` and `get_link_audience_labels`; advanced fields and search filters are also enabled |
+| Signed in (any plan) | `create_short_link`, `get_api_status`, `get_api_usage_by_external_id`, `get_my_domains`, `get_my_tags`, `get_my_tracking_tools`, `list_short_links`, `edit_short_link` (`note` and `tags` only), `delete_short_link`, `get_link_overview`, `get_link_daily_clicks`, `get_link_platforms`, `get_link_referrers`, `get_link_regions` |
+| Advanced plan | Signed-in tools plus `get_link_hourly_clicks` and `get_link_audience_labels`; every `create_short_link` and `edit_short_link` field (including `expireTime` and `featured`) and the `list_short_links` search filters are also enabled |
 
 On `/mcp` and `/mcp/auth`, the plan is read when the client calls `tools/list`. If the plan lookup fails, the server lists the Free/Basic tool set. Use your MCP client's tool inspector or `tools/list` to see the exact tools available to the current account.
 
@@ -162,10 +167,11 @@ Every tool carries a human-readable `title` and explicit MCP annotations, so cli
 | `get_my_tags` | List My Tags | Signed in | Read-only | `false` | `false` |
 | `get_my_tracking_tools` | List My Tracking Tools | Signed in | Read-only | `false` | `false` |
 | `list_short_links` | List Short Links | Signed in | Read-only | `false` | `false` |
-| `edit_short_link` | Edit Short Link | Advanced | Write | `true` | `true` |
+| `edit_short_link` | Edit Short Link | Signed in (`note`, `tags`); Advanced (other fields) | Write | `true` | `true` |
 | `delete_short_link` | Delete or Recover Short Link | Signed in | Write | `true` | `false` |
 | `get_link_overview` | Get Link Overview | Signed in | Read-only | `false` | `false` |
 | `get_link_daily_clicks` | Get Link Daily Clicks | Signed in | Read-only | `false` | `false` |
+| `get_link_hourly_clicks` | Get Link Hourly Clicks | Advanced | Read-only | `false` | `false` |
 | `get_link_platforms` | Get Link Clicks by Device | Signed in | Read-only | `false` | `false` |
 | `get_link_referrers` | Get Link Clicks by Referrer | Signed in | Read-only | `false` | `false` |
 | `get_link_regions` | Get Link Clicks by Country | Signed in | Read-only | `false` | `false` |
@@ -233,19 +239,22 @@ Creates a short link. Create one only after the user has provided or confirmed t
 | `encodeId` | string | No | Custom slug, 3–90 characters (letters, digits, `_`, `-`, or Chinese). Must be unique across PicSee (`PUB00503` if taken). Omit to auto-generate. |
 | `domain` | string | No | A domain from `get_my_domains`. Defaults to the account default. Ignored for anonymous callers, who always get `pse.is`. |
 | `externalId` | string | No | 1–100 characters, used to group and attribute links. When the user gives none, agents should send their own product name, such as `Claude Code` or `Codex`. |
+| `note` | string | No | Signed in, any plan. Private note, up to 100 characters. Only the link owner sees it. |
+| `tags` | string[] | No | Signed in, any plan. Up to 3 tag names, 2–30 characters each. Tags are lowercased and de-duplicated. If the account's existing tags plus the new tag names would exceed the account's tag limit, none of the tags are applied and no error is returned; check `tags` in the output. |
 | `utm` | object | No | Advanced. `{ source, medium, campaign, term, content }`, appended to the destination URL. |
 | `title` | string | No | Advanced. Preview title, 3–300 characters. |
 | `description` | string | No | Advanced. Preview description, 3–300 characters. |
 | `imageUrl` | string (URL) | No | Advanced. Preview image. |
-| `tags` | string[] | No | Advanced. Up to 3 tag names. |
 | `targets` | object[] | No | Advanced. Per-device redirects: `[{ target, url }]`, where `target` is one of `ios_android`, `ios`, `ios_store`, `android`, `android_store`, `ios_line`, `ios_safari`, `android_fb`, `pc_mac`, `pc`, `mac`, `facebook`, `twitter`. |
 | `fbPixel` | string | No | Advanced. A Meta Pixel ID saved in PicSee (see `get_my_tracking_tools`). |
 | `gTag` | string | No | Advanced. A GTM container ID saved in PicSee (see `get_my_tracking_tools`). |
 | `pathFormat` | object | No | Advanced add-on. `{ key }`: the query parameter that picks the destination. |
+| `expireTime` | string | No | Advanced. Expiration time, Taipei time; must be in the future (`PUB00509`). Requires a membership plan with custom expiration (`PUB00508`). |
+| `featured` | boolean | No | Advanced. `true` adds the link to the [Featured Page](#featured-page) of its domain. |
 
-Advanced inputs are only listed for Advanced accounts (and on `/mcp/openai`).
+`note` and `tags` are listed for every signed-in account; the Advanced inputs only for Advanced accounts. On `/mcp/openai` every input is listed, but anonymous calls that set anything beyond `url`, `encodeId`, `domain`, and `externalId` get a sign-in challenge instead of creating a link. If any input is rejected (for example `PUB00201`, `PUB00508`, or a Featured Page error), the link is not created.
 
-Output `data`: `{ picseeUrl }`, the new short link.
+Output `data`: `{ mapId, picseeUrl }`, plus `tags` (the tags actually applied; `[]` if none were) when at least one tag was sent, and `featured` (whether the link was added) when `featured` was sent.
 
 #### `list_short_links`
 
@@ -258,29 +267,38 @@ Lists short links, newest first.
 | `prevMapId` | integer | No | Pagination cursor: pass the `mapId` of the last link from the previous page. |
 | `isAPI` | boolean | No | `true` (default) for API-created links only; `false` for links created on the website only. |
 | `isStar` | boolean | No | `true` for starred links only. |
+| `isFeatured` | boolean | No | Any plan. `true` lists only the links currently on this group's Featured Pages, including links added on the PicSee website; `isAPI`, `isStar`, and `search` are then ignored. `false` or omitted applies no Featured Page filter (unlike `isStar: false`). |
 | `externalId` | string | No | Exact `externalId` match. |
 | `search` | object | No | Advanced. `{ encodeId, authorId, tag, keyword }`. Only the highest-priority field is used, in the order `encodeId` > `authorId` > `tag` > `keyword`. `tag` and `keyword` take 3–30 characters. |
 
-Output `data[]`: one object per link with `mapId`, `domain`, `encodeId`, `ssl`, `url`, `title`, `description`, `gtm`, `fbPixel`, `utm`, `createTime`, `author` (`{ id, email, groupId }`), `tags`, `targets`, `isAPI`, `isStar`, `totalClicks`, `uniqueClicks`, `qrcodeUrl`. Click counts are `null` when a Free plan has reached its limit.
+Output `data[]`: one object per link with `mapId`, `domain`, `encodeId`, `ssl`, `url`, `title`, `description`, `gtm`, `fbPixel`, `utm`, `createTime`, `author` (`{ id, email, groupId }`), `tags`, `targets`, `isAPI`, `isStar`, `note`, `expireTime`, `featured`, `totalClicks`, `uniqueClicks`, `qrcodeUrl`. Click counts are `null` when a Free plan has reached its limit. `note` and `expireTime` are `null` when not set; `expireTime` is Taipei time in the `YYYY-MM-DDTHH:mm:ss` format `edit_short_link` accepts. `featured` is `true` for links on this group's Featured Page, including links over the domain's limit that the page does not show yet.
 
 #### `edit_short_link`
 
-Advanced. Changes an existing link; only the fields you send are changed.
+Changes an existing link; only the fields you send are changed. Every signed-in plan can change `note` and `tags`; the other fields need the Advanced plan. If a Free or Basic account sends any other field, the whole request is rejected with `PUB00201` and nothing is saved, the note included.
 
 | Input | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `encodeId` | string | Yes | Slug of the link to edit. |
-| `url` | string (URL) | No | New destination, up to 2048 characters. `PUB00510` if the new URL is not allowed for this link. |
-| `domain` | string | No | New domain. |
-| `title`, `description` | string | No | 3–300 characters each. |
-| `imageUrl` | string (URL) | No | Preview image. |
-| `tags` | string[] | No | Up to 3. |
-| `targets` | object[] | No | Same shape as on `create_short_link`. |
-| `fbPixel`, `gTag` | string or `null` | No | `null` clears the value. |
-| `utm` | object or `null` | No | `null` clears all UTM values. |
-| `expireTime` | string or `null` | No | A future time, or `null` to remove the expiry. Requires the expiry add-on (`PUB00508` otherwise). |
+| `note` | string or `null` | No | Any plan. Up to 100 characters. `null` or `""` clears the note. |
+| `tags` | string[] or `null` | No | Any plan. Replaces the link's whole tag set, so include existing tags you want to keep. `null` or `[]` removes every tag. Up to 3, 2–30 characters each. If the new tag names would push the account past its tag limit, none are applied and the link keeps its existing tags; check `tags` in the output. |
+| `url` | string (URL) | No | Advanced. New destination, up to 2048 characters. `PUB00510` if the new URL is not allowed for this link. |
+| `domain` | string | No | Advanced. New domain. |
+| `title`, `description` | string | No | Advanced. 3–300 characters each. |
+| `imageUrl` | string (URL) | No | Advanced. Preview image. |
+| `targets` | object[] | No | Advanced. Same shape as on `create_short_link`. |
+| `fbPixel`, `gTag` | string or `null` | No | Advanced. `null` clears the value. |
+| `utm` | object or `null` | No | Advanced. `null` clears all UTM values. |
+| `expireTime` | string or `null` | No | Advanced. A future time, or `null` to remove the expiry. Requires the expiry add-on (`PUB00508` otherwise). |
+| `featured` | boolean | No | Advanced. `true` adds the link to the [Featured Page](#featured-page) of its domain, `false` removes it (also from the page of a domain the link has moved away from). Adding a link already there, or removing one that is not, succeeds. |
 
-Output `data`: `{ result: "success" }`.
+On Free and Basic accounts (on `/mcp` and `/mcp/auth`) only `encodeId`, `note`, and `tags` are listed. Webhook bindings cannot be changed through MCP; use the PicSee API directly.
+
+Output `data`: `{ result: "success", mapId }`, plus `tags` (the link's tags after the edit; `[]` when cleared or when the new tags were not applied) when `tags` was sent, and `featured` (the link's state after the edit) when `featured` was sent.
+
+#### Featured Page
+
+The Featured Page is a GEO/SEO page at `https://<domain>/featured.html` listing links on a brand short domain or PicSee subdomain. The `featured` input of `create_short_link` and `edit_short_link` (Advanced) adds or removes a link, and `list_short_links` shows each link's `featured` state (any plan). Links on a shared domain such as `pse.is` cannot be added. Each domain holds a limited number of links, set by the PicSee membership plan and shared with the PicSee website. If a link cannot be added or removed, nothing in the request is saved, and a new link is not created. Errors: `PUB00012`, `PUB00013`, `PUB00014`, `PUB00015` (see [Errors](#errors)).
 
 #### `delete_short_link`
 
@@ -303,10 +321,19 @@ All analytics tools take the slug as `encodeId` (required). The four click-break
 - Results are cached for 10 minutes on Advanced and 1 hour on other plans.
 - On the Free plan, analytics stop returning results (`PUB00302`) once the account reaches 10,000 clicks or 60 static links.
 
+`get_link_hourly_clicks` (Advanced) also takes an optional `startTime` and `endTime`, with its own window:
+
+- Without `startTime`, the window starts at 00:00 yesterday (Taipei time), whatever `endTime` is.
+- Without `endTime`, the window ends now, rounded down to the current 10 minutes. `endTime` is exclusive, and hours that have not started yet are not listed.
+- One query covers at most 31 days, and `startTime` can go back at most 365 days; otherwise `PUB00002`.
+- There is one entry per hour, oldest first, including hours with no clicks (counted as 0). `2026-12-14 15:00:00` covers 15:00–15:59. A full day is 24 entries, and 31 days is 744; use `get_link_daily_clicks` when per-day numbers are enough.
+- Results are cached for 10 minutes.
+
 | Tool | Extra input | Output `data` |
 | --- | --- | --- |
-| `get_link_overview` | None | `id`, `encodeId`, `url`, `ssl`, `domain`, `totalClicks`, `uniqueClicks`, `created`, `groupId`, `isStar`, `isAPI` |
+| `get_link_overview` | None | `id`, `encodeId`, `url`, `ssl`, `domain`, `totalClicks`, `uniqueClicks`, `created`, `groupId`, `isStar`, `isAPI`, `note`, `expireTime` (`note` and `expireTime` are `null` when not set) |
 | `get_link_daily_clicks` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `dailyClicks[]` of `{ date, totalClicks, uniqueClicks }` |
+| `get_link_hourly_clicks` | `startTime`, `endTime` | Advanced. `mapId`, `encodeId`, `startTime`, `endTime`, `hourlyClicks[]` of `{ time, totalClicks, uniqueClicks }`; `time` is the start of the hour, such as `2026-12-14 15:00:00` |
 | `get_link_platforms` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `platforms[]` of `{ platform, count }` (unique clicks per device, such as `iphone` or `windows`) |
 | `get_link_referrers` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `referrers[]` of `{ referer, count }`; clicks with no referrer are under `direct` |
 | `get_link_regions` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `regions[]` of `{ name, code, count }`; unknown countries are `Others` / `others` |
@@ -335,10 +362,14 @@ Common codes:
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `PUB00002` | Invalid request parameters | Read `message` for the parameter at fault. |
-| `PUB00003` | Tool is Advanced-only | Upgrade the plan, or use a non-Advanced tool. |
+| `PUB00003` | Tool or search filter is Advanced-only | Upgrade the plan, or use a non-Advanced tool. |
 | `PUB00005` | Rate limit exceeded (HTTP `429`) | Wait at least one second and retry. See [Rate limits](#rate-limits). |
 | `PUB00007` | Plan quota reached (HTTP `429`) | Do not retry. Check `get_api_status`; the quota resets with the plan period. |
-| `PUB00201` | An Advanced-only field was sent | Drop the field or upgrade the plan. |
+| `PUB00012` | The domain's Featured Page is full (HTTP `403`) | Remove a link from it on the PicSee website, or use another domain. |
+| `PUB00013` | Links on a shared domain cannot join a Featured Page | Use a brand short domain or PicSee subdomain. |
+| `PUB00014` | The domain is not active (still being set up, expired, or deleted) | Finish the domain setup in PicSee first. |
+| `PUB00015` | The group's plan has expired or does not include the Featured Page (HTTP `403`) | Renew or upgrade the membership plan. |
+| `PUB00201` | An Advanced-only field was sent (HTTP `403`); nothing was saved | Drop the field or upgrade the plan. On a Free or Basic account `edit_short_link` accepts only `note` and `tags`. |
 | `PUB00202` | Destination URL is invalid or unsafe | Use a different URL. |
 | `PUB00301`, `PUB00501`, `PUB00701` | Short link not found | Check `encodeId`. |
 | `PUB00302` | Free plan analytics limit reached | Upgrade the plan to see analytics again. |
@@ -348,14 +379,15 @@ Common codes:
 | `PUB00506`, `PUB00507` | Meta Pixel or GTM not saved in PicSee | Pick one from `get_my_tracking_tools`. |
 | `PUB00508`, `PUB00509` | Expiry not allowed, or not in the future | Check the add-on and the time. |
 | `PUB00510` | New destination not allowed for this link | Keep the current destination or create a new link. |
-| `PUB00513` | Tag limit reached | Use existing tags from `get_my_tags`. |
 | `PUB00702`, `PUB00703` | Link already in, or not in, the trash | No action needed. |
 | `PUB00704` | In the trash more than 30 days | The link cannot be recovered. |
 | `PUB00706` | Starred link | Unstar it in the PicSee web app before deleting. |
 
 The full list is in the [PicSee API documentation](https://picsee.io/developers/docs/public-api.html).
 
-An expired or revoked token surfaces as an error with `httpStatus: 401`; the client should refresh the token or sign in again. On `/mcp/openai` the server turns this into a sign-in challenge. `edit_short_link` on a non-Advanced account also returns `httpStatus: 401`, but with code `PUB00003`; that is a plan error, so no sign-in challenge is sent and the client should not ask the user to sign in again.
+Going over the account's tag limit is not an error: the tags are simply not applied, and the `tags` output shows what was applied.
+
+An expired or revoked token surfaces as an error with `httpStatus: 401`; the client should refresh the token or sign in again. On `/mcp/openai` the server turns this into a sign-in challenge. Plan errors (`PUB00003`, `PUB00201`) never trigger a sign-in challenge, and the client should not ask the user to sign in again; this includes the HTTP `401` with `PUB00003` that older PicSee API versions returned for `edit_short_link` on a non-Advanced account.
 
 ### HTTP errors
 
@@ -379,6 +411,7 @@ The MCP server adds no rate limit of its own and does not retry tool calls. Each
 | `list_short_links`, `edit_short_link`, `delete_short_link` | 1 call per second |
 | `get_link_overview` | No call limit; how fresh the numbers are depends on the plan |
 | `get_link_daily_clicks`, `get_link_platforms`, `get_link_referrers`, `get_link_regions` | 10 calls per second on Advanced; 1 call per second on other plans |
+| `get_link_hourly_clicks` | 10 calls per second (Advanced only); results are cached for 10 minutes |
 | `get_link_audience_labels` | 10 calls per second; results are cached for 10 minutes |
 
 When a limit is exceeded, the tool returns an error with `httpStatus: 429` and code `PUB00005`. A used-up plan quota also returns `httpStatus: 429`, but with code `PUB00007`; retrying does not help there. Agents should:

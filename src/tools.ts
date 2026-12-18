@@ -60,6 +60,24 @@ const pathFormatSchema = z.object({
     ),
 });
 
+// `note` and `tags` are private to the link owner (never shown to visitors),
+// so the PicSee API accepts them from every API plan.
+const noteSchema = z.string().max(100);
+const tagsSchema = z.array(z.string().min(2).max(30)).max(3);
+
+const NOTE_DESCRIPTION =
+  "Private note on the link, up to 100 characters. Only the link owner sees it (in the PicSee web app and in `list_short_links` / `get_link_overview`); visitors never do. Available on every plan.";
+
+const TAGS_LIMIT_NOTE =
+  "Tags are lowercased and de-duplicated. If the account's existing tags plus the new tag names in this request exceed the account's tag limit, none of the tags in this request are applied and no error is returned — check `tags` in the response (`[]` means none were applied).";
+
+const CREATE_TAGS_DESCRIPTION = `Up to 3 tag names, 2-30 characters each. Reuse existing names from \`get_my_tags\` where possible. ${TAGS_LIMIT_NOTE} Available on every plan.`;
+
+const EDIT_TAGS_DESCRIPTION = `Replaces the link's whole tag set: to keep existing tags, include them too. \`[]\` or \`null\` removes every tag. Up to 3 tag names, 2-30 characters each. ${TAGS_LIMIT_NOTE} In that case the link keeps its existing tags. Available on every plan.`;
+
+const FEATURED_DESCRIPTION =
+  "The Featured Page is the GEO/SEO page at `https://<domain>/featured.html` for the link's own brand short domain or PicSee subdomain; links on a shared domain such as `pse.is` cannot be added (`PUB00013`). Each domain holds a limited number of links, set by the PicSee membership plan (`PUB00012` when full). `PUB00014`: the domain is not active yet, or no longer active. `PUB00015`: the group's plan has expired or does not include the Featured Page. Advanced API plan only.";
+
 function textResult(data: unknown): CallToolResult {
   const text: TextContent = {
     type: "text",
@@ -118,8 +136,10 @@ async function invoke<T>(
   try {
     return textResult(await fn());
   } catch (e) {
-    // PicSee rejects `edit_short_link` from non-Advanced accounts with HTTP 401
-    // + `PUB00003`. That is a plan error, not an expired sign-in, so it falls
+    // The current PicSee API rejects Advanced-only `edit_short_link` fields
+    // from non-Advanced accounts with HTTP 403 + `PUB00201`. Older API
+    // versions answered any non-Advanced edit with HTTP 401 + `PUB00003`.
+    // Either way it is a plan error, not an expired sign-in, so it falls
     // through to the plain error result below.
     if (
       resourceMetadataUrl &&
@@ -170,6 +190,7 @@ const TOOL_TITLES: Record<string, string> = {
   delete_short_link: "Delete or Recover Short Link",
   get_link_overview: "Get Link Overview",
   get_link_daily_clicks: "Get Link Daily Clicks",
+  get_link_hourly_clicks: "Get Link Hourly Clicks",
   get_link_platforms: "Get Link Clicks by Device",
   get_link_referrers: "Get Link Clicks by Referrer",
   get_link_regions: "Get Link Clicks by Country",
@@ -199,8 +220,9 @@ export interface RegisterToolsOptions {
    * - `anonymous` — fallback-token caller. Only `create_short_link`, and the
    *   `domain` is forced to `pse.is` regardless of input.
    * - `free` — authenticated Free / Basic plan. All non-Advanced tools and
-   *   fields are exposed; Advanced-only ones are hidden so the model doesn't
-   *   waste tokens on calls that would `PUB00201`.
+   *   fields are exposed (including `note` / `tags` on create and edit);
+   *   Advanced-only ones are hidden so the model doesn't waste tokens on
+   *   calls that would `PUB00201` / `PUB00003`.
    * - `advanced` — full tool surface.
    */
   tier?: PicSeePlanTier;
@@ -296,6 +318,13 @@ export function registerTools(
       ),
   };
 
+  // Fields any signed-in account can set, whatever its API plan. Never applied
+  // for anonymous callers: they all share one fallback account.
+  const createLinkSignedInSchema = {
+    note: noteSchema.optional().describe(NOTE_DESCRIPTION),
+    tags: tagsSchema.optional().describe(CREATE_TAGS_DESCRIPTION),
+  };
+
   // The PicSee API accepts every field below, `utm` included, only from
   // Advanced accounts; anything else gets `PUB00201`.
   const createLinkAdvancedSchema = {
@@ -317,11 +346,6 @@ export function registerTools(
       .url()
       .optional()
       .describe("Custom OG / preview image URL (http/https)."),
-    tags: z
-      .array(z.string())
-      .max(3)
-      .optional()
-      .describe("Up to 3 tag names."),
     targets: z
       .array(targetSchema)
       .optional()
@@ -343,15 +367,30 @@ export function registerTools(
     pathFormat: pathFormatSchema
       .optional()
       .describe("Path Parameterization config (paid Advanced add-on)."),
+    expireTime: z
+      .string()
+      .optional()
+      .describe(
+        `Expiration time for the new link, in ${TIME_FORMAT_HINT} Must be in the future (\`PUB00509\` otherwise). Requires a PicSee membership plan that includes custom expiration (\`PUB00508\` otherwise). The link stops redirecting after this time. If this call fails, the link is not created.`,
+      ),
+    featured: z
+      .boolean()
+      .optional()
+      .describe(
+        `\`true\` adds the new link to the Featured Page of its domain. ${FEATURED_DESCRIPTION} \`false\` or omitted: not added. If the link cannot be added, the link is not created.`,
+      ),
   };
 
+  const createLinkResponseNote =
+    "The response contains `picseeUrl`, the shortened link ready to share, and `mapId`.";
+
   const createLinkDescription = openai
-    ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. The response contains \`picseeUrl\`, the shortened link ready to share. Without PicSee sign-in, links are always created on \`${ANONYMOUS_DOMAIN}\` and \`domain\` is ignored. The \`utm\`, \`title\`, \`description\`, \`imageUrl\`, \`tags\`, \`targets\`, \`fbPixel\`, \`gTag\`, and \`pathFormat\` fields require PicSee sign-in and an Advanced plan.`
+    ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. ${createLinkResponseNote} It also contains \`tags\` (the tags actually applied) when \`tags\` was sent, and \`featured\` when \`featured\` was sent. Without PicSee sign-in, links are always created on \`${ANONYMOUS_DOMAIN}\` and \`domain\` is ignored. The \`note\` and \`tags\` fields require PicSee sign-in (any plan). The \`utm\`, \`title\`, \`description\`, \`imageUrl\`, \`targets\`, \`fbPixel\`, \`gTag\`, \`pathFormat\`, \`expireTime\`, and \`featured\` fields require PicSee sign-in and an Advanced plan (\`PUB00201\` otherwise).`
     : anonymous
-    ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. Anonymous callers are pinned to the \`${ANONYMOUS_DOMAIN}\` domain — any \`domain\` value supplied is ignored. The response contains \`picseeUrl\`, the shortened link ready to share.`
+    ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. Anonymous callers are pinned to the \`${ANONYMOUS_DOMAIN}\` domain — any \`domain\` value supplied is ignored. ${createLinkResponseNote}`
     : advanced
-    ? "Create a new PicSee short link from a destination URL. `url` is required; every other field is optional. The response contains `picseeUrl`, the shortened link ready to share."
-    : "Create a new PicSee short link from a destination URL. `url` is required; every other field is optional. The response contains `picseeUrl`, the shortened link ready to share. (Advanced-plan fields like UTM parameters, custom OG metadata, tags, targets, and tracking pixels are hidden because this account isn't on the Advanced plan.)";
+    ? `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. ${createLinkResponseNote} It also contains \`tags\` (the tags actually applied) when \`tags\` was sent, and \`featured\` when \`featured\` was sent.`
+    : `Create a new PicSee short link from a destination URL. \`url\` is required; every other field is optional. ${createLinkResponseNote} It also contains \`tags\` (the tags actually applied) when \`tags\` was sent. (Advanced-plan fields like UTM parameters, custom OG metadata, device targets, tracking pixels, expiration time, and Featured Page are hidden because this account isn't on the Advanced plan.)`;
 
   register(
     "create_short_link",
@@ -359,6 +398,7 @@ export function registerTools(
       description: createLinkDescription,
       inputSchema: {
         ...createLinkBaseSchema,
+        ...(anonymous && !openai ? {} : createLinkSignedInSchema),
         ...(showAdvanced ? createLinkAdvancedSchema : {}),
       },
       // Additive write that publishes a link to an arbitrary destination URL.
@@ -369,19 +409,20 @@ export function registerTools(
       },
     },
     async (args) => {
-      // The OpenAI surface lists the Advanced fields to everyone; never apply
-      // them on the shared fallback account.
+      // The OpenAI surface lists the sign-in-only and Advanced fields to
+      // everyone; never apply them on the shared fallback account.
       if (
         openai &&
         anonymous &&
-        Object.keys(createLinkAdvancedSchema).some(
-          (k) => (args as Record<string, unknown>)[k] !== undefined,
-        )
+        [
+          ...Object.keys(createLinkSignedInSchema),
+          ...Object.keys(createLinkAdvancedSchema),
+        ].some((k) => (args as Record<string, unknown>)[k] !== undefined)
       ) {
         return authRequiredResult(
           openai.resourceMetadataUrl,
           "insufficient_scope",
-          "Sign in to PicSee to set UTM parameters, link previews, tags, device targets, or tracking pixels.",
+          "Sign in to PicSee to set notes, tags, UTM parameters, link previews, device targets, tracking pixels, expiration times, or Featured Page.",
         );
       }
       return call(() =>
@@ -495,6 +536,12 @@ export function registerTools(
       .boolean()
       .optional()
       .describe("`true` returns only starred links. Default `false`."),
+    isFeatured: z
+      .boolean()
+      .optional()
+      .describe(
+        "`true` returns only links currently added to this group's Featured Pages (including links added on the PicSee web app, and links over a domain's limit that the page doesn't show yet). With `true`, `isAPI`, `isStar`, and `search` are ignored. `false` or omitted applies no Featured Page filter at all — unlike `isStar: false`, it does not mean \"only links that are not featured\". Available on every plan.",
+      ),
     externalId: z
       .string()
       .optional()
@@ -530,14 +577,17 @@ export function registerTools(
       .describe("Search filters; passed in the request body. Priority order encodeId > authorId > tag > keyword."),
   };
 
+  const listLinksDescription =
+    "List short links on the account, newest first, with cursor-style pagination via `prevMapId`. By default returns only API-created links — set `isAPI: false` to fetch links created on the website instead. Each link includes its private `note` and `expireTime` (`null` when not set; `expireTime` is Taipei time and can be passed straight to `edit_short_link`), and `featured` (`true` when the link is on this group's Featured Page).";
+
   register(
     "list_short_links",
     {
       description: openai
-        ? "List short links on the account, newest first, with cursor-style pagination via `prevMapId`. By default returns only API-created links — set `isAPI: false` to fetch links created on the website instead. The `search` filters require a PicSee Advanced plan."
+        ? `${listLinksDescription} The \`search\` filters require a PicSee Advanced plan.`
         : advanced
-        ? "List short links on the account, newest first, with cursor-style pagination via `prevMapId`. By default returns only API-created links — set `isAPI: false` to fetch links created on the website instead."
-        : "List short links on the account, newest first, with cursor-style pagination via `prevMapId`. By default returns only API-created links — set `isAPI: false` to fetch links created on the website instead. (Advanced-plan search filters are hidden because this account isn't on the Advanced plan.)",
+        ? listLinksDescription
+        : `${listLinksDescription} (Advanced-plan search filters are hidden because this account isn't on the Advanced plan.)`,
       inputSchema: {
         ...listLinksBaseSchema,
         ...(showAdvanced ? listLinksAdvancedSchema : {}),
@@ -547,60 +597,85 @@ export function registerTools(
     async (args) => signedIn(() => client.listLinks(args)),
   );
 
-  if (showAdvanced) {
-    register(
-      "edit_short_link",
-      {
-        description:
-          "Update properties on an existing short link. Every field is optional — only provided fields are modified. Pass `null` for `fbPixel`, `gTag`, `utm`, or `expireTime` to clear them." +
-          advancedNote,
-        inputSchema: {
-          encodeId: z
-            .string()
-            .describe("Slug of the link to edit (e.g. `5b93x9`). Required."),
-          url: z
-            .string()
-            .url()
-            .max(2048)
-            .optional()
-            .describe(
-              "New destination URL. PicSee may reject the switch with `PUB00510` if the new origin is on a different brand.",
-            ),
-          domain: z.string().optional(),
-          title: z.string().min(3).max(300).optional(),
-          description: z.string().min(3).max(300).optional(),
-          imageUrl: z.string().url().optional(),
-          tags: z.array(z.string()).max(3).optional(),
-          targets: z.array(targetSchema).optional(),
-          fbPixel: z
-            .string()
-            .nullable()
-            .optional()
-            .describe("Meta Pixel ID, or `null` to clear."),
-          gTag: z
-            .string()
-            .nullable()
-            .optional()
-            .describe("GTM container ID, or `null` to clear."),
-          utm: utmSchema.nullable().optional(),
-          expireTime: z
-            .string()
-            .nullable()
-            .optional()
-            .describe(
-              `Future expiration in ${TIME_FORMAT_HINT}; pass \`null\` to remove an existing expiration. Setting expirations requires the appropriate add-on.`,
-            ),
-        },
-        // Overwrites a live link, and the new destination can be any URL.
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: true,
-          openWorldHint: true,
-        },
+  // Every signed-in plan can edit `note` and `tags`; the other fields are
+  // Advanced-only (`PUB00201`). Webhook bindings are deliberately not exposed.
+  const editLinkSignedInSchema = {
+    encodeId: z
+      .string()
+      .describe("Slug of the link to edit (e.g. `5b93x9`). Required."),
+    note: noteSchema
+      .nullable()
+      .optional()
+      .describe(
+        `${NOTE_DESCRIPTION} \`null\` or an empty string clears the note; omit to leave it unchanged.`,
+      ),
+    tags: tagsSchema.nullable().optional().describe(EDIT_TAGS_DESCRIPTION),
+  };
+
+  const editLinkAdvancedSchema = {
+    url: z
+      .string()
+      .url()
+      .max(2048)
+      .optional()
+      .describe(
+        "New destination URL. PicSee may reject the switch with `PUB00510` if the new origin is on a different brand.",
+      ),
+    domain: z.string().optional(),
+    title: z.string().min(3).max(300).optional(),
+    description: z.string().min(3).max(300).optional(),
+    imageUrl: z.string().url().optional(),
+    targets: z.array(targetSchema).optional(),
+    fbPixel: z
+      .string()
+      .nullable()
+      .optional()
+      .describe("Meta Pixel ID, or `null` to clear."),
+    gTag: z
+      .string()
+      .nullable()
+      .optional()
+      .describe("GTM container ID, or `null` to clear."),
+    utm: utmSchema.nullable().optional(),
+    expireTime: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        `Future expiration in ${TIME_FORMAT_HINT}; pass \`null\` to remove an existing expiration. Setting expirations requires the appropriate add-on.`,
+      ),
+    featured: z
+      .boolean()
+      .optional()
+      .describe(
+        `\`true\` adds the link to the Featured Page of its domain; \`false\` removes it (also from the Featured Page of a domain the link has since moved away from). Omit to leave it unchanged. Adding a link that is already there, or removing one that isn't, succeeds. ${FEATURED_DESCRIPTION} If this fails, no other field in the request is saved.`,
+      ),
+  };
+
+  const editLinkResponseNote =
+    "The response is `{ result: \"success\", mapId }`, plus `tags` (the link's tags after the edit) when `tags` was sent";
+
+  register(
+    "edit_short_link",
+    {
+      description: openai
+        ? `Update properties on an existing short link. Every field is optional — only provided fields are modified. Pass \`null\` for \`note\`, \`tags\`, \`fbPixel\`, \`gTag\`, \`utm\`, or \`expireTime\` to clear them. ${editLinkResponseNote}, and \`featured\` when \`featured\` was sent. \`note\` and \`tags\` work on every plan; every other field requires a PicSee Advanced plan (\`PUB00201\` otherwise, and nothing in the request is saved).`
+        : advanced
+        ? `Update properties on an existing short link. Every field is optional — only provided fields are modified. Pass \`null\` for \`note\`, \`tags\`, \`fbPixel\`, \`gTag\`, \`utm\`, or \`expireTime\` to clear them. ${editLinkResponseNote}, and \`featured\` when \`featured\` was sent.`
+        : `Update the private note and the tags on an existing short link. Only provided fields are modified. Pass \`null\` for \`note\` or \`tags\` to clear them. ${editLinkResponseNote}.`,
+      inputSchema: {
+        ...editLinkSignedInSchema,
+        ...(showAdvanced ? editLinkAdvancedSchema : {}),
       },
-      async ({ encodeId, ...body }) => signedIn(() => client.editLink(encodeId, body)),
-    );
-  }
+      // Overwrites a live link, and the new destination can be any URL.
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ encodeId, ...body }) => signedIn(() => client.editLink(encodeId, body)),
+  );
 
   register(
     "delete_short_link",
@@ -633,7 +708,7 @@ export function registerTools(
     "get_link_overview",
     {
       description:
-        "Get the headline analytics for one short link: total clicks, unique clicks, destination URL, domain, HTTPS flag, and creation time. Use this for a quick at-a-glance summary; reach for the more specific analytics tools when the user asks for breakdowns.",
+        "Get the headline analytics for one short link: total clicks, unique clicks, destination URL, domain, HTTPS flag, and creation time, plus the link's private `note` and `expireTime` (`null` when not set; `expireTime` is Taipei time and can be passed straight to `edit_short_link`). Use this for a quick at-a-glance summary; reach for the more specific analytics tools when the user asks for breakdowns.",
       inputSchema: {
         encodeId: z.string().describe("Slug of the short link."),
       },
@@ -660,6 +735,35 @@ export function registerTools(
     async ({ encodeId, ...q }) =>
       signedIn(() => client.getLinkDailyClicks(encodeId, q)),
   );
+
+  if (showAdvanced) {
+    register(
+      "get_link_hourly_clicks",
+      {
+        description:
+          "Time-series of total and unique clicks per hour for one short link, oldest first, in Taipei time. Each entry's `time` is the start of its hour (`2026-12-14 15:00:00` covers 15:00-15:59), and hours without clicks are listed with 0. Default window is from 00:00 yesterday until now. One query covers at most 31 days, and `startTime` can go back at most 365 days (`PUB00002` otherwise). One entry per hour means 744 entries for 31 days, so use `get_link_daily_clicks` when per-day numbers are enough." +
+          advancedNote,
+        inputSchema: {
+          encodeId: z.string().describe("Slug of the short link."),
+          startTime: z
+            .string()
+            .optional()
+            .describe(
+              `Range start (inclusive). ${TIME_FORMAT_HINT} Defaults to 00:00 yesterday. At most 365 days ago.`,
+            ),
+          endTime: z
+            .string()
+            .optional()
+            .describe(
+              `Range end (exclusive). ${TIME_FORMAT_HINT} Defaults to now, rounded down to 10 minutes. At most 31 days after \`startTime\`; hours that have not started yet are not listed.`,
+            ),
+        },
+        annotations: READ_ONLY_ANNOTATIONS,
+      },
+      async ({ encodeId, ...q }) =>
+        signedIn(() => client.getLinkHourlyClicks(encodeId, q)),
+    );
+  }
 
   register(
     "get_link_platforms",

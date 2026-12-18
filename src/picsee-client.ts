@@ -81,7 +81,7 @@ export class PicSeeClient {
   constructor(opts: PicSeeClientOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.accessToken = opts.accessToken;
-    this.userAgent = opts.userAgent ?? "picsee-mcp/3.1.0";
+    this.userAgent = opts.userAgent ?? "picsee-mcp/3.2.0";
   }
 
   private async request(
@@ -152,6 +152,7 @@ export class PicSeeClient {
     prevMapId?: number;
     isAPI?: boolean;
     isStar?: boolean;
+    isFeatured?: boolean;
     externalId?: string;
     search?: {
       encodeId?: string;
@@ -199,6 +200,17 @@ export class PicSeeClient {
     return this.request(
       "GET",
       `/v4/links/${encodeURIComponent(encodeId)}/details/dailyClicks`,
+      { query: params },
+    );
+  }
+
+  getLinkHourlyClicks(
+    encodeId: string,
+    params: { startTime?: string; endTime?: string },
+  ) {
+    return this.request(
+      "GET",
+      `/v4/links/${encodeURIComponent(encodeId)}/details/hourlyClicks`,
       { query: params },
     );
   }

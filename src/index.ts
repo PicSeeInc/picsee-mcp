@@ -9,7 +9,7 @@ import {
 import { registerTools, type OpenAISurfaceOptions } from "./tools.ts";
 import { FetchTransport } from "./transport.ts";
 
-const MCP_SERVER_VERSION = "3.1.0";
+const MCP_SERVER_VERSION = "3.2.0";
 const MCP_BASE_PATH = "/mcp";
 const MCP_AUTH_PATH = "/mcp/auth";
 const MCP_OPENAI_PATH = "/mcp/openai";
@@ -168,7 +168,7 @@ async function createServer(
         "Create short links only after the user provides or confirms the destination URL. " +
         "When externalId is not specified, use the canonical name of the calling product, such as Codex, ChatGPT, Claude Code, or Cursor. " +
         "Anonymous access supports short-link creation only and always uses pse.is. " +
-        "Link management and analytics require PicSee OAuth. Some editing, search, metadata, and audience-label features require an Advanced plan. " +
+        "Link management and analytics require PicSee OAuth. Every signed-in plan can set notes and tags on its links; other editing fields, search, preview metadata, expiration, Featured Page, hourly clicks, and audience labels require an Advanced plan. " +
         "Do not expose access tokens or private analytics in responses.",
     },
   );
