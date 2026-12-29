@@ -32,7 +32,7 @@
     "lambda:deploy": "sam deploy --guided"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.23.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^3.25.76"
   },
   "devDependencies": {
