@@ -185,6 +185,7 @@ const TOOL_TITLES: Record<string, string> = {
   get_my_domains: "List My Short Domains",
   get_my_tags: "List My Tags",
   get_my_tracking_tools: "List My Tracking Tools",
+  list_webhooks: "List Webhooks",
   list_short_links: "List Short Links",
   edit_short_link: "Edit Short Link",
   delete_short_link: "Delete or Recover Short Link",
@@ -501,6 +502,16 @@ export function registerTools(
     async () => signedIn(() => client.getTrackingTools()),
   );
 
+  register(
+    "list_webhooks",
+    {
+      description:
+        "List the account's Webhooks as `{ id, name, status, expireTime }`. Includes Webhooks created on the PicSee website and click subscriptions created by AI assistants (their names start with `ChatGPT` followed by the creation time). Use the `id` values in `webhookEndpoints` on `edit_short_link` to send a link's clicks to a Webhook. Only `active` Webhooks can be newly bound. `expireTime` is Taipei time; `null` means it does not expire.",
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async () => signedIn(() => client.listWebhooks()),
+  );
+
   // ────────────────────────────────────────────
   // Short Link CRUD
   // ────────────────────────────────────────────
@@ -578,7 +589,7 @@ export function registerTools(
   };
 
   const listLinksDescription =
-    "List short links on the account, newest first, with cursor-style pagination via `prevMapId`. By default returns only API-created links — set `isAPI: false` to fetch links created on the website instead. Each link includes its private `note` and `expireTime` (`null` when not set; `expireTime` is Taipei time and can be passed straight to `edit_short_link`), and `featured` (`true` when the link is on this group's Featured Page).";
+    "List short links on the account, newest first, with cursor-style pagination via `prevMapId`. By default returns only API-created links — set `isAPI: false` to fetch links created on the website instead. Each link includes its private `note` and `expireTime` (`null` when not set; `expireTime` is Taipei time and can be passed straight to `edit_short_link`), `featured` (`true` when the link is on this group's Featured Page), and `webhookEndpoints` (IDs of the Webhooks bound to the link, `[]` when none).";
 
   register(
     "list_short_links",
@@ -597,8 +608,8 @@ export function registerTools(
     async (args) => signedIn(() => client.listLinks(args)),
   );
 
-  // Every signed-in plan can edit `note` and `tags`; the other fields are
-  // Advanced-only (`PUB00201`). Webhook bindings are deliberately not exposed.
+  // Every signed-in plan can edit `note`, `tags` and `webhookEndpoints`; the
+  // other fields are Advanced-only (`PUB00201`).
   const editLinkSignedInSchema = {
     encodeId: z
       .string()
@@ -610,6 +621,13 @@ export function registerTools(
         `${NOTE_DESCRIPTION} \`null\` or an empty string clears the note; omit to leave it unchanged.`,
       ),
     tags: tagsSchema.nullable().optional().describe(EDIT_TAGS_DESCRIPTION),
+    webhookEndpoints: z
+      .array(z.string())
+      .max(10)
+      .optional()
+      .describe(
+        "IDs of the Webhooks that receive this link's clicks (up to 10; get IDs from `list_webhooks`). Replaces the link's whole set: read the link's current `webhookEndpoints` with `list_short_links` first and send the complete list, or existing bindings are removed. `[]` unbinds every Webhook; omit to leave bindings unchanged. Newly added Webhooks must be `active` (`PUB00011` otherwise); the number of links bound to Webhooks is limited by the API plan (`PUB00010`). Edit links one at a time: the API allows one edit per second. Available on every plan.",
+      ),
   };
 
   const editLinkAdvancedSchema = {
@@ -659,10 +677,10 @@ export function registerTools(
     "edit_short_link",
     {
       description: openai
-        ? `Update properties on an existing short link. Every field is optional — only provided fields are modified. Pass \`null\` for \`note\`, \`tags\`, \`fbPixel\`, \`gTag\`, \`utm\`, or \`expireTime\` to clear them. ${editLinkResponseNote}, and \`featured\` when \`featured\` was sent. \`note\` and \`tags\` work on every plan; every other field requires a PicSee Advanced plan (\`PUB00201\` otherwise, and nothing in the request is saved).`
+        ? `Update properties on an existing short link. Every field is optional — only provided fields are modified. Pass \`null\` for \`note\`, \`tags\`, \`fbPixel\`, \`gTag\`, \`utm\`, or \`expireTime\` to clear them. ${editLinkResponseNote}, and \`featured\` when \`featured\` was sent. \`note\`, \`tags\` and \`webhookEndpoints\` work on every plan; every other field requires a PicSee Advanced plan (\`PUB00201\` otherwise, and nothing in the request is saved).`
         : advanced
         ? `Update properties on an existing short link. Every field is optional — only provided fields are modified. Pass \`null\` for \`note\`, \`tags\`, \`fbPixel\`, \`gTag\`, \`utm\`, or \`expireTime\` to clear them. ${editLinkResponseNote}, and \`featured\` when \`featured\` was sent.`
-        : `Update the private note and the tags on an existing short link. Only provided fields are modified. Pass \`null\` for \`note\` or \`tags\` to clear them. ${editLinkResponseNote}.`,
+        : `Update the private note, the tags, and the Webhook bindings on an existing short link. Only provided fields are modified. Pass \`null\` for \`note\` or \`tags\` to clear them. ${editLinkResponseNote}.`,
       inputSchema: {
         ...editLinkSignedInSchema,
         ...(showAdvanced ? editLinkAdvancedSchema : {}),

@@ -2,12 +2,18 @@ export interface PicSeeErrorBody {
   status: number;
   code: string;
   message?: string;
+  /** PUB00016: the API plan's Webhook limit. */
+  limit?: number;
+  /** PUB00017: why the subscription's verification failed. */
+  reason?: string;
 }
 
 export class PicSeeApiError extends Error {
   readonly httpStatus: number;
   readonly code: string;
   readonly upstreamMessage?: string;
+  readonly limit?: number;
+  readonly reason?: string;
   readonly raw: unknown;
 
   constructor(httpStatus: number, body: unknown) {
@@ -19,6 +25,8 @@ export class PicSeeApiError extends Error {
     this.httpStatus = httpStatus;
     this.code = code;
     this.upstreamMessage = err?.message;
+    if (typeof err?.limit === "number") this.limit = err.limit;
+    if (typeof err?.reason === "string") this.reason = err.reason;
     this.raw = body;
   }
 }
@@ -138,6 +146,20 @@ export class PicSeeClient {
 
   getTrackingTools() {
     return this.request("GET", "/v4/my/api/trackingTools");
+  }
+
+  // ---- Webhooks ----
+
+  listWebhooks() {
+    return this.request("GET", "/v2/my/webhooks");
+  }
+
+  subscribeWebhook(body: { url: string; secret: string; eventName: string }) {
+    return this.request("PUT", "/v2/my/webhooks/subscription", { body });
+  }
+
+  unsubscribeWebhook(body: { url: string; eventName: string }) {
+    return this.request("POST", "/v2/my/webhooks/subscription/delete", { body });
   }
 
   // ---- Short Links ----

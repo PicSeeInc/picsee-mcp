@@ -28,9 +28,10 @@ Anonymous clients can create a PicSee short link using the shared `pse.is` domai
 After signing in with PicSee OAuth, available tools depend on the account's API plan:
 
 - Create short links using available PicSee or branded domains, with a private note and tags.
-- Edit the note and tags of existing short links.
+- Edit the note, tags, and Webhook bindings of existing short links.
 - Check API plan status and usage.
-- List available domains, tags, and tracking tools.
+- List available domains, tags, tracking tools, and Webhooks.
+- Subscribe to short-link click events through MCP Events, on clients that support them (see [Events](#events-mcp-events)).
 - List, delete, or recover short links, and list the links on your Featured Pages.
 - View overview, daily clicks, device, referrer, and country analytics.
 - Use Advanced-plan editing, search, metadata, tracking, expiration, Featured Page, hourly-click, and audience-label features when available.
@@ -91,7 +92,7 @@ Change the destination of abc123 to https://example.com/new-page.
 Add the note "Spring campaign" and the tag "edm" to abc123.
 ```
 
-Every signed-in plan can edit a link's note and tags. Changing the destination and other link settings requires the Advanced API plan.
+Every signed-in plan can edit a link's note, tags, and Webhook bindings. Changing the destination and other link settings requires the Advanced API plan.
 
 ## Endpoints: `/mcp`, `/mcp/auth`, and `/mcp/openai`
 
@@ -147,7 +148,7 @@ The MCP client stores the access and refresh tokens. This repository does not as
 | Access level | Available tools |
 | --- | --- |
 | Anonymous | `create_short_link` |
-| Signed in (any plan) | `create_short_link`, `get_api_status`, `get_api_usage_by_external_id`, `get_my_domains`, `get_my_tags`, `get_my_tracking_tools`, `list_short_links`, `edit_short_link` (`note` and `tags` only), `delete_short_link`, `get_link_overview`, `get_link_daily_clicks`, `get_link_platforms`, `get_link_referrers`, `get_link_regions` |
+| Signed in (any plan) | `create_short_link`, `get_api_status`, `get_api_usage_by_external_id`, `get_my_domains`, `get_my_tags`, `get_my_tracking_tools`, `list_webhooks`, `list_short_links`, `edit_short_link` (`note`, `tags`, and `webhookEndpoints` only), `delete_short_link`, `get_link_overview`, `get_link_daily_clicks`, `get_link_platforms`, `get_link_referrers`, `get_link_regions` |
 | Advanced plan | Signed-in tools plus `get_link_hourly_clicks` and `get_link_audience_labels`; every `create_short_link` and `edit_short_link` field (including `expireTime` and `featured`) and the `list_short_links` search filters are also enabled |
 
 On `/mcp` and `/mcp/auth`, the plan is read when the client calls `tools/list`. If the plan lookup fails, the server lists the Free/Basic tool set. Use your MCP client's tool inspector or `tools/list` to see the exact tools available to the current account.
@@ -166,8 +167,9 @@ Every tool carries a human-readable `title` and explicit MCP annotations, so cli
 | `get_my_domains` | List My Short Domains | Signed in | Read-only | `false` | `false` |
 | `get_my_tags` | List My Tags | Signed in | Read-only | `false` | `false` |
 | `get_my_tracking_tools` | List My Tracking Tools | Signed in | Read-only | `false` | `false` |
+| `list_webhooks` | List Webhooks | Signed in | Read-only | `false` | `false` |
 | `list_short_links` | List Short Links | Signed in | Read-only | `false` | `false` |
-| `edit_short_link` | Edit Short Link | Signed in (`note`, `tags`); Advanced (other fields) | Write | `true` | `true` |
+| `edit_short_link` | Edit Short Link | Signed in (`note`, `tags`, `webhookEndpoints`); Advanced (other fields) | Write | `true` | `true` |
 | `delete_short_link` | Delete or Recover Short Link | Signed in | Write | `true` | `false` |
 | `get_link_overview` | Get Link Overview | Signed in | Read-only | `false` | `false` |
 | `get_link_daily_clicks` | Get Link Daily Clicks | Signed in | Read-only | `false` | `false` |
@@ -227,6 +229,12 @@ Lists previously used UTM values and saved tracking containers. Takes no input.
 
 Output `data`: `utmSources[]` and `utmMediums[]` of `{ id, value }`; `fbPixels[]` and `gTags[]` of `{ id, value, name }`.
 
+#### `list_webhooks`
+
+Lists the account's Webhooks: those created on the PicSee website and the click subscriptions created by AI assistants through [Events](#events-mcp-events) (named `ChatGPT` followed by the creation time). Takes no input. Receiver URLs and secrets are never returned.
+
+Output `data.webhooks[]`: `{ id, name, status, expireTime }`. `status` is `active`, `paused`, or `unverified`; only `active` Webhooks can be newly bound to a link. `expireTime` is Taipei time, or `null` when the Webhook does not expire. Pass `id` values in the `webhookEndpoints` input of `edit_short_link`.
+
 ### Short links
 
 #### `create_short_link`
@@ -271,17 +279,18 @@ Lists short links, newest first.
 | `externalId` | string | No | Exact `externalId` match. |
 | `search` | object | No | Advanced. `{ encodeId, authorId, tag, keyword }`. Only the highest-priority field is used, in the order `encodeId` > `authorId` > `tag` > `keyword`. `tag` and `keyword` take 3–30 characters. |
 
-Output `data[]`: one object per link with `mapId`, `domain`, `encodeId`, `ssl`, `url`, `title`, `description`, `gtm`, `fbPixel`, `utm`, `createTime`, `author` (`{ id, email, groupId }`), `tags`, `targets`, `isAPI`, `isStar`, `note`, `expireTime`, `featured`, `totalClicks`, `uniqueClicks`, `qrcodeUrl`. Click counts are `null` when a Free plan has reached its limit. `note` and `expireTime` are `null` when not set; `expireTime` is Taipei time in the `YYYY-MM-DDTHH:mm:ss` format `edit_short_link` accepts. `featured` is `true` for links on this group's Featured Page, including links over the domain's limit that the page does not show yet.
+Output `data[]`: one object per link with `mapId`, `domain`, `encodeId`, `ssl`, `url`, `title`, `description`, `gtm`, `fbPixel`, `utm`, `createTime`, `author` (`{ id, email, groupId }`), `tags`, `targets`, `isAPI`, `isStar`, `note`, `expireTime`, `featured`, `webhookEndpoints`, `totalClicks`, `uniqueClicks`, `qrcodeUrl`. Click counts are `null` when a Free plan has reached its limit. `note` and `expireTime` are `null` when not set; `expireTime` is Taipei time in the `YYYY-MM-DDTHH:mm:ss` format `edit_short_link` accepts. `featured` is `true` for links on this group's Featured Page, including links over the domain's limit that the page does not show yet. `webhookEndpoints` lists the IDs of the Webhooks bound to the link (`[]` when none).
 
 #### `edit_short_link`
 
-Changes an existing link; only the fields you send are changed. Every signed-in plan can change `note` and `tags`; the other fields need the Advanced plan. If a Free or Basic account sends any other field, the whole request is rejected with `PUB00201` and nothing is saved, the note included.
+Changes an existing link; only the fields you send are changed. Every signed-in plan can change `note`, `tags`, and `webhookEndpoints`; the other fields need the Advanced plan. If a Free or Basic account sends any other field, the whole request is rejected with `PUB00201` and nothing is saved, the note included.
 
 | Input | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `encodeId` | string | Yes | Slug of the link to edit. |
 | `note` | string or `null` | No | Any plan. Up to 100 characters. `null` or `""` clears the note. |
 | `tags` | string[] or `null` | No | Any plan. Replaces the link's whole tag set, so include existing tags you want to keep. `null` or `[]` removes every tag. Up to 3, 2–30 characters each. If the new tag names would push the account past its tag limit, none are applied and the link keeps its existing tags; check `tags` in the output. |
+| `webhookEndpoints` | string[] | No | Any plan. IDs from `list_webhooks`, up to 10. Replaces the link's whole set: read the current `webhookEndpoints` with `list_short_links` and send the complete list. `[]` unbinds every Webhook. Newly added Webhooks must be `active` (`PUB00011`); the number of links bound to Webhooks is limited by the API plan (`PUB00010`). |
 | `url` | string (URL) | No | Advanced. New destination, up to 2048 characters. `PUB00510` if the new URL is not allowed for this link. |
 | `domain` | string | No | Advanced. New domain. |
 | `title`, `description` | string | No | Advanced. 3–300 characters each. |
@@ -292,7 +301,7 @@ Changes an existing link; only the fields you send are changed. Every signed-in 
 | `expireTime` | string or `null` | No | Advanced. A future time, or `null` to remove the expiry. Requires the expiry add-on (`PUB00508` otherwise). |
 | `featured` | boolean | No | Advanced. `true` adds the link to the [Featured Page](#featured-page) of its domain, `false` removes it (also from the page of a domain the link has moved away from). Adding a link already there, or removing one that is not, succeeds. |
 
-On Free and Basic accounts (on `/mcp` and `/mcp/auth`) only `encodeId`, `note`, and `tags` are listed. Webhook bindings cannot be changed through MCP; use the PicSee API directly.
+On Free and Basic accounts (on `/mcp` and `/mcp/auth`) only `encodeId`, `note`, `tags`, and `webhookEndpoints` are listed.
 
 Output `data`: `{ result: "success", mapId }`, plus `tags` (the link's tags after the edit; `[]` when cleared or when the new tags were not applied) when `tags` was sent, and `featured` (the link's state after the edit) when `featured` was sent.
 
@@ -339,6 +348,31 @@ All analytics tools take the slug as `encodeId` (required). The four click-break
 | `get_link_regions` | `startTime`, `endTime` | `encodeId`, `startTime`, `endTime`, `regions[]` of `{ name, code, count }`; unknown countries are `Others` / `others` |
 | `get_link_audience_labels` | None | Advanced. `encodeId`, `interest[]` of `{ id, count }`, `brand[]` of `{ name, count }`. Both arrays are empty until the link has more than 100 lifetime unique clicks. |
 
+## Events (MCP Events)
+
+The server supports [MCP Events](https://github.com/modelcontextprotocol/modelcontextprotocol) (beta) on all three endpoints, so clients such as ChatGPT can receive short-link clicks as they happen. `initialize` advertises `capabilities.events` and the `io.modelcontextprotocol/events` extension.
+
+- **Event**: `link.clicked`, one delivery per batch of up to 100 clicks in `data.clicks`. Events take no arguments. `events/list` returns it to signed-in callers and an empty list to anonymous ones.
+- **Delivery**: `webhook` only. PicSee signs each delivery with Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) using the secret the client sends, and adds `X-MCP-Subscription-Id`. Before the subscription is created, PicSee posts `{ "type": "verification", "challenge": "..." }` to the URL, and the receiver must answer with the challenge within 15 seconds.
+- **Sign-in**: required. Anonymous `events/subscribe` returns `-32024`.
+- **Lifetime**: a subscription lasts 30 days. Subscribing again with the same URL before `refreshBefore` renews it; an expired subscription stops receiving clicks and is removed.
+- **Webhook limit**: each subscription is one of the account's Webhooks and counts toward the API plan's limit (Free 1, Basic 3, Advanced 10), shared with Webhooks created on the PicSee website. It appears in `list_webhooks` and on the website (Settings → API Settings → Webhook).
+- **Binding**: subscribing only creates the Webhook. Clicks are delivered only for short links bound to it, with `edit_short_link` (`webhookEndpoints`) or in the PicSee link editor.
+
+`events/subscribe` errors:
+
+| Code | When |
+| --- | --- |
+| `-32602` | `delivery.url` or `delivery.secret` is missing or invalid (the secret must be `whsec_` plus base64 of 24–64 bytes) |
+| `-32023` | Unknown event name |
+| `-32024` | Not signed in |
+| `-32025` | The account already has its plan's maximum number of Webhooks; `data.max` is the limit |
+| `-32026` | Delivery mode other than `webhook` |
+| `-32015` | The receiver did not answer the verification challenge; `data.reason` is `challenge_failed` or `timeout` |
+| `-32603` | Any other PicSee error, such as a rate limit |
+
+`events/unsubscribe` removes the subscription for the same URL and always succeeds. An expired sign-in on any `events/*` request returns HTTP `401` with a `WWW-Authenticate` challenge.
+
 ## Errors
 
 ### Tool errors
@@ -365,11 +399,13 @@ Common codes:
 | `PUB00003` | Tool or search filter is Advanced-only | Upgrade the plan, or use a non-Advanced tool. |
 | `PUB00005` | Rate limit exceeded (HTTP `429`) | Wait at least one second and retry. See [Rate limits](#rate-limits). |
 | `PUB00007` | Plan quota reached (HTTP `429`) | Do not retry. Check `get_api_status`; the quota resets with the plan period. |
+| `PUB00010` | The API plan's limit on links bound to Webhooks is reached (HTTP `403`) | Unbind a link, or upgrade the API plan. |
+| `PUB00011` | A newly bound Webhook is not `active` | Check `status` with `list_webhooks`; verify or resume it on the PicSee website. |
 | `PUB00012` | The domain's Featured Page is full (HTTP `403`) | Remove a link from it on the PicSee website, or use another domain. |
 | `PUB00013` | Links on a shared domain cannot join a Featured Page | Use a brand short domain or PicSee subdomain. |
 | `PUB00014` | The domain is not active (still being set up, expired, or deleted) | Finish the domain setup in PicSee first. |
 | `PUB00015` | The group's plan has expired or does not include the Featured Page (HTTP `403`) | Renew or upgrade the membership plan. |
-| `PUB00201` | An Advanced-only field was sent (HTTP `403`); nothing was saved | Drop the field or upgrade the plan. On a Free or Basic account `edit_short_link` accepts only `note` and `tags`. |
+| `PUB00201` | An Advanced-only field was sent (HTTP `403`); nothing was saved | Drop the field or upgrade the plan. On a Free or Basic account `edit_short_link` accepts only `note`, `tags`, and `webhookEndpoints`. |
 | `PUB00202` | Destination URL is invalid or unsafe | Use a different URL. |
 | `PUB00301`, `PUB00501`, `PUB00701` | Short link not found | Check `encodeId`. |
 | `PUB00302` | Free plan analytics limit reached | Upgrade the plan to see analytics again. |
@@ -407,7 +443,7 @@ The MCP server adds no rate limit of its own and does not retry tool calls. Each
 | Tool | PicSee API limit |
 | --- | --- |
 | `create_short_link` | The plan's rate limit (see [PicSee API plans](https://picsee.io/developers)); concurrent calls are allowed |
-| `get_api_status`, `get_api_usage_by_external_id`, `get_my_domains`, `get_my_tags`, `get_my_tracking_tools` | 1 call per second |
+| `get_api_status`, `get_api_usage_by_external_id`, `get_my_domains`, `get_my_tags`, `get_my_tracking_tools`, `list_webhooks` | 1 call per second |
 | `list_short_links`, `edit_short_link`, `delete_short_link` | 1 call per second |
 | `get_link_overview` | No call limit; how fresh the numbers are depends on the plan |
 | `get_link_daily_clicks`, `get_link_platforms`, `get_link_referrers`, `get_link_regions` | 10 calls per second on Advanced; 1 call per second on other plans |

@@ -6,6 +6,11 @@ import {
   parsePlanTier,
   type PicSeePlanTier,
 } from "./picsee-client.ts";
+import {
+  addEventsCapability,
+  handleEventsMessage,
+  isEventsMethod,
+} from "./events.ts";
 import { registerTools, type OpenAISurfaceOptions } from "./tools.ts";
 import { FetchTransport } from "./transport.ts";
 
@@ -157,7 +162,7 @@ async function createServer(
   resolved: ResolvedToken,
   listsTools: boolean,
   openai?: OpenAISurfaceOptions,
-): Promise<McpServer> {
+): Promise<{ server: McpServer; client: PicSeeClient }> {
   const server = new McpServer(
     {
       name: "PicSee Short Link MCP",
@@ -168,7 +173,7 @@ async function createServer(
         "Create short links only after the user provides or confirms the destination URL. " +
         "When externalId is not specified, use the canonical name of the calling product, such as Codex, ChatGPT, Claude Code, or Cursor. " +
         "Anonymous access supports short-link creation only and always uses pse.is. " +
-        "Link management and analytics require PicSee OAuth. Every signed-in plan can set notes and tags on its links; other editing fields, search, preview metadata, expiration, Featured Page, hourly clicks, and audience labels require an Advanced plan. " +
+        "Link management and analytics require PicSee OAuth. Every signed-in plan can set notes, tags and Webhook bindings on its links; other editing fields, search, preview metadata, expiration, Featured Page, hourly clicks, and audience labels require an Advanced plan. " +
         "Do not expose access tokens or private analytics in responses.",
     },
   );
@@ -185,7 +190,7 @@ async function createServer(
         ? await detectTier(client)
         : "advanced";
   registerTools(server, client, { tier, openai });
-  return server;
+  return { server, client };
 }
 
 /**
@@ -270,20 +275,41 @@ async function handleMcpRequest(
   const listsTools = messages.some(
     (msg) => (msg as { method?: string }).method === "tools/list",
   );
-  const server = await createServer(env, accessToken, listsTools, openai);
+  const { server, client } = await createServer(
+    env,
+    accessToken,
+    listsTools,
+    openai,
+  );
   const transport = new FetchTransport();
   await server.connect(transport);
 
   const responses: JSONRPCMessage[] = [];
   try {
     for (const msg of messages) {
+      const method = (msg as { method?: string }).method;
+      // MCP Events methods are unknown to the SDK, so they skip the transport.
+      if (isEventsMethod(method)) {
+        const reply = await handleEventsMessage(msg, client, accessToken.anonymous);
+        if (reply) responses.push(reply);
+        continue;
+      }
       const reply = await transport.dispatch(msg);
       if (!reply) continue;
-      if (openai && (msg as { method?: string }).method === "tools/list") {
-        mirrorSecuritySchemes(reply);
-      }
+      if (method === "initialize") addEventsCapability(reply);
+      if (openai && method === "tools/list") mirrorSecuritySchemes(reply);
       responses.push(reply);
     }
+  } catch (e) {
+    // Only `events/*` throws: an expired sign-in becomes an HTTP 401 challenge.
+    if (e instanceof PicSeeApiError && e.httpStatus === 401) {
+      return unauthorizedResponse(
+        request,
+        resourcePath,
+        "Your PicSee sign-in has expired. Sign in to PicSee again to continue.",
+      );
+    }
+    throw e;
   } finally {
     await server.close();
   }
