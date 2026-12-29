@@ -324,7 +324,7 @@ All analytics tools take the slug as `encodeId` (required). The four click-break
 `get_link_hourly_clicks` (Advanced) also takes an optional `startTime` and `endTime`, with its own window:
 
 - Without `startTime`, the window starts at 00:00 yesterday (Taipei time), whatever `endTime` is.
-- Without `endTime`, the window ends now, rounded down to the current 10 minutes. `endTime` is exclusive, and hours that have not started yet are not listed.
+- Without `endTime`, the window ends now, rounded down to the current 10 minutes. In the first 10 minutes of an hour it ends at 10 minutes past the hour instead (e.g. `14:10:00` at 14:05), so the current hour is always listed. `endTime` is exclusive, and hours that have not started yet are not listed.
 - One query covers at most 31 days, and `startTime` can go back at most 365 days; otherwise `PUB00002`.
 - There is one entry per hour, oldest first, including hours with no clicks (counted as 0). `2026-12-14 15:00:00` covers 15:00–15:59. A full day is 24 entries, and 31 days is 744; use `get_link_daily_clicks` when per-day numbers are enough.
 - Results are cached for 10 minutes.

@@ -755,7 +755,7 @@ export function registerTools(
             .string()
             .optional()
             .describe(
-              `Range end (exclusive). ${TIME_FORMAT_HINT} Defaults to now, rounded down to 10 minutes. At most 31 days after \`startTime\`; hours that have not started yet are not listed.`,
+              `Range end (exclusive). ${TIME_FORMAT_HINT} Defaults to now, rounded down to 10 minutes; in the first 10 minutes of an hour it defaults to 10 minutes past the hour, so the current hour is always listed. At most 31 days after \`startTime\`; hours that have not started yet are not listed.`,
             ),
         },
         annotations: READ_ONLY_ANNOTATIONS,
