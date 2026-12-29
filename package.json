@@ -28,6 +28,7 @@
     "check": "pnpm typecheck && pnpm check:version",
     "cf-typegen": "wrangler types",
     "lambda:bundle": "esbuild src/lambda.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/lambda.mjs",
+    "lambda:package": "node scripts/package-lambda.mjs",
     "lambda:build": "sam build",
     "lambda:deploy": "sam deploy --guided"
   },
