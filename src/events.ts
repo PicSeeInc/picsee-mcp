@@ -265,7 +265,7 @@ async function unsubscribe(
 export async function handleEventsMessage(
   msg: JSONRPCMessage,
   client: PicSeeClient,
-  anonymous: boolean,
+  { anonymous, openai }: { anonymous: boolean; openai: boolean },
 ): Promise<JSONRPCMessage | null> {
   const { id, method, params } = msg as {
     id?: RpcId | null;
@@ -277,7 +277,9 @@ export async function handleEventsMessage(
 
   switch (method) {
     case "events/list":
-      return result(id, { events: anonymous ? [] : [LINK_CLICKED_EVENT] });
+      // Like its tools, the OpenAI surface lists events before sign-in, so a
+      // scan without a token still finds them. Subscribing needs sign-in.
+      return result(id, { events: anonymous && !openai ? [] : [LINK_CLICKED_EVENT] });
     case "events/subscribe":
       return subscribe(id, p, client, anonymous);
     case "events/unsubscribe":

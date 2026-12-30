@@ -506,7 +506,7 @@ export function registerTools(
     "list_webhooks",
     {
       description:
-        "List the account's Webhooks as `{ id, name, status, expireTime }`. Includes Webhooks created on the PicSee website and click subscriptions created by AI assistants (their names start with `ChatGPT` followed by the creation time). Use the `id` values in `webhookEndpoints` on `edit_short_link` to send a link's clicks to a Webhook. Only `active` Webhooks can be newly bound. `expireTime` is Taipei time; `null` means it does not expire.",
+        "List the account's Webhooks as `{ id, name, status, expireTime }`. Includes Webhooks created on the PicSee website and click subscriptions created by AI assistants (their names start with `AI Agent` followed by the creation time). Use the `id` values in `webhookEndpoints` on `edit_short_link` to send a link's clicks to a Webhook. Only `active` Webhooks can be newly bound. `expireTime` is Taipei time; `null` means it does not expire.",
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async () => signedIn(() => client.listWebhooks()),

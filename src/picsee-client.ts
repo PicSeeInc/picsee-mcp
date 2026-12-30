@@ -151,15 +151,15 @@ export class PicSeeClient {
   // ---- Webhooks ----
 
   listWebhooks() {
-    return this.request("GET", "/v2/my/webhooks");
+    return this.request("GET", "/v4/my/api/webhooks");
   }
 
   subscribeWebhook(body: { url: string; secret: string; eventName: string }) {
-    return this.request("PUT", "/v2/my/webhooks/subscription", { body });
+    return this.request("PUT", "/v4/my/api/webhooks/subscription", { body });
   }
 
   unsubscribeWebhook(body: { url: string; eventName: string }) {
-    return this.request("POST", "/v2/my/webhooks/subscription/delete", { body });
+    return this.request("POST", "/v4/my/api/webhooks/subscription/delete", { body });
   }
 
   // ---- Short Links ----

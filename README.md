@@ -231,7 +231,7 @@ Output `data`: `utmSources[]` and `utmMediums[]` of `{ id, value }`; `fbPixels[]
 
 #### `list_webhooks`
 
-Lists the account's Webhooks: those created on the PicSee website and the click subscriptions created by AI assistants through [Events](#events-mcp-events) (named `ChatGPT` followed by the creation time). Takes no input. Receiver URLs and secrets are never returned.
+Lists the account's Webhooks: those created on the PicSee website and the click subscriptions created by AI assistants through [Events](#events-mcp-events) (named `AI Agent` followed by the creation time). Takes no input. Receiver URLs and secrets are never returned.
 
 Output `data.webhooks[]`: `{ id, name, status, expireTime }`. `status` is `active`, `paused`, or `unverified`; only `active` Webhooks can be newly bound to a link. `expireTime` is Taipei time, or `null` when the Webhook does not expire. Pass `id` values in the `webhookEndpoints` input of `edit_short_link`.
 
@@ -352,9 +352,9 @@ All analytics tools take the slug as `encodeId` (required). The four click-break
 
 The server supports [MCP Events](https://github.com/modelcontextprotocol/modelcontextprotocol) (beta) on all three endpoints, so clients such as ChatGPT can receive short-link clicks as they happen. `initialize` advertises `capabilities.events` and the `io.modelcontextprotocol/events` extension.
 
-- **Event**: `link.clicked`, one delivery per batch of up to 100 clicks in `data.clicks`. Events take no arguments. `events/list` returns it to signed-in callers and an empty list to anonymous ones.
+- **Event**: `link.clicked`, one delivery per batch of up to 100 clicks in `data.clicks`. Events take no arguments. `events/list` returns it to signed-in callers on every endpoint. Anonymous callers get it on `/mcp/openai` and an empty list on `/mcp`.
 - **Delivery**: `webhook` only. PicSee signs each delivery with Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) using the secret the client sends, and adds `X-MCP-Subscription-Id`. Before the subscription is created, PicSee posts `{ "type": "verification", "challenge": "..." }` to the URL, and the receiver must answer with the challenge within 15 seconds.
-- **Sign-in**: required. Anonymous `events/subscribe` returns `-32024`.
+- **Sign-in**: required. Anonymous `events/subscribe` and `events/unsubscribe` return `-32024` on `/mcp`, and HTTP `401` with a `WWW-Authenticate` challenge on `/mcp/openai` so the client can start sign-in.
 - **Lifetime**: a subscription lasts 30 days. Subscribing again with the same URL before `refreshBefore` renews it; an expired subscription stops receiving clicks and is removed.
 - **Webhook limit**: each subscription is one of the account's Webhooks and counts toward the API plan's limit (Free 1, Basic 3, Advanced 10), shared with Webhooks created on the PicSee website. It appears in `list_webhooks` and on the website (Settings → API Settings → Webhook).
 - **Binding**: subscribing only creates the Webhook. Clicks are delivered only for short links bound to it, with `edit_short_link` (`webhookEndpoints`) or in the PicSee link editor.
@@ -431,7 +431,7 @@ These come from the MCP endpoint itself, before any tool runs:
 
 | Status | When |
 | --- | --- |
-| `401` | `/mcp/auth` received no Bearer token (or `/mcp` when anonymous mode is not configured). The `WWW-Authenticate` header points to the protected resource metadata. |
+| `401` | `/mcp/auth` received no Bearer token (or `/mcp` when anonymous mode is not configured), or `/mcp/openai` received an anonymous `events/subscribe` or `events/unsubscribe`. The `WWW-Authenticate` header points to the protected resource metadata. |
 | `405` | Any method other than `POST`. The server is stateless: it does not open `GET` event streams or keep sessions to `DELETE`. |
 | `400` | The body is not valid JSON (JSON-RPC `-32700`) or is an empty batch (`-32600`). |
 | `202` | The request held only notifications; there is no body. |

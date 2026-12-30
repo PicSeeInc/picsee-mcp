@@ -33,7 +33,8 @@ function isMcpPath(pathname: string): boolean {
 // so missing-Bearer requests always 401 and clients are forced through the
 // OAuth flow. `/mcp` keeps the anonymous fallback when configured.
 // `/mcp/openai` is the ChatGPT / Codex plugin endpoint ("mixed" auth): it keeps
-// the anonymous fallback but lists every tool and asks for sign-in per tool.
+// the anonymous fallback but lists every tool and event, and asks for sign-in
+// per tool.
 function resolveResourcePath(pathname: string): ResourcePath {
   if (pathname === MCP_AUTH_PATH) return MCP_AUTH_PATH;
   if (pathname === MCP_OPENAI_PATH) return MCP_OPENAI_PATH;
@@ -290,7 +291,19 @@ async function handleMcpRequest(
       const method = (msg as { method?: string }).method;
       // MCP Events methods are unknown to the SDK, so they skip the transport.
       if (isEventsMethod(method)) {
-        const reply = await handleEventsMessage(msg, client, accessToken.anonymous);
+        // The OpenAI surface shows events before sign-in, so using one has to
+        // start the sign-in: a plain JSON-RPC error would be a dead end.
+        if (openai && accessToken.anonymous && method !== "events/list") {
+          return unauthorizedResponse(
+            request,
+            resourcePath,
+            "Sign in to PicSee to manage click event subscriptions.",
+          );
+        }
+        const reply = await handleEventsMessage(msg, client, {
+          anonymous: accessToken.anonymous,
+          openai: openai !== undefined,
+        });
         if (reply) responses.push(reply);
         continue;
       }
